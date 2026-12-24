@@ -1,0 +1,120 @@
+import json
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
+from pathlib import Path
+
+import app
+
+
+class IntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        app.DB = Path(self.temp.name) / "test.sqlite"
+        app.REGISTRATION = True
+        app.AUTH_ATTEMPTS.clear()
+        app.init()
+        self.server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        self.temp.cleanup()
+
+    def req(self, path, method="GET", data=None, token=None, client="android", cookie=None):
+        conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        headers = {}
+        if client:
+            headers["X-Lyd-Client"] = client
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        if cookie:
+            headers["Cookie"] = cookie
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        try:
+            conn.request(method, path, json.dumps(data) if data is not None else None, headers)
+            res = conn.getresponse()
+            raw = res.read()
+            result = json.loads(raw) if "application/json" in res.getheader("Content-Type", "") else raw
+            return res.status, result, dict(res.getheaders())
+        finally:
+            conn.close()
+
+    def auth(self, mode, name, **kwargs):
+        return self.req("/api/auth/" + mode, "POST", {"username": name, "password": "my-test-password"}, **kwargs)
+
+    def test_setup_and_accounts(self):
+        status, result, _ = self.req("/api/status")
+        self.assertEqual(status, 200)
+        self.assertTrue(result["setup_required"])
+        self.assertEqual(self.auth("register", "first")[0], 409)
+        status, result, _ = self.auth("setup", "admin")
+        self.assertEqual(status, 201)
+        self.assertEqual(result["user"]["role"], "admin")
+        self.assertFalse(self.req("/api/status")[1]["setup_required"])
+        self.assertEqual(self.auth("setup", "newadmin")[0], 409)
+        self.assertEqual(self.auth("register", "second")[1]["user"]["role"], "user")
+        self.assertEqual(self.auth("register", "ADMIN")[0], 409)
+        self.assertEqual(self.auth("login", "ADMIN")[0], 200)
+        self.assertEqual(self.req("/api/auth/login", "POST", {"username":"admin","password":"wrong"})[0], 401)
+        self.assertEqual(self.req("/api/me")[0], 401)
+        app.REGISTRATION = False
+        self.assertEqual(self.auth("register", "third")[0], 403)
+
+    def test_atomic_first_admin(self):
+        with ThreadPoolExecutor(2) as pool:
+            codes = list(pool.map(lambda n: self.auth("setup", n)[0], ["first", "second"]))
+        self.assertEqual(sorted(codes), [201, 409])
+
+    def test_notes_sync_and_isolation(self):
+        admin = self.auth("setup", "admin")[1]["token"]
+        second = self.auth("register", "second")[1]["token"]
+        other_device = self.auth("login", "admin")[1]["token"]
+        data = {"title": "Test", "body": "# Heading\n**Bold**"}
+        status, note, _ = self.req("/api/notes", "POST", data, token=admin)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.req("/api/notes", token=other_device)[1]["notes"], [note])
+        self.assertEqual(self.req("/api/notes", token=second)[1]["notes"], [])
+        path = "/api/notes/" + note["id"]
+        changed = {**data, "body":"changed", "version": 1}
+        self.assertEqual(self.req(path, "PUT", changed, token=second)[0], 404)
+        self.assertEqual(self.req(path, "PUT", changed, token=other_device)[1]["version"], 2)
+        self.assertEqual(self.req(path, "PUT", changed, token=admin)[0], 409)
+        self.assertEqual(self.req(path, "DELETE", {"version":1}, token=admin)[0], 409)
+        self.assertEqual(self.req(path, "DELETE", {"version":2}, token=admin)[0], 200)
+        self.assertEqual(self.req("/api/notes", token=other_device)[1]["notes"], [])
+        self.assertEqual(self.req("/api/auth/logout", "POST", {}, token=admin)[0], 200)
+        self.assertEqual(self.req("/api/me", token=admin)[0], 401)
+
+    def test_browser_session_and_csrf(self):
+        status, result, headers = self.auth("setup", "admin", client="web")
+        self.assertEqual(status, 201)
+        self.assertNotIn("token", result)
+        self.assertIn("HttpOnly", headers["Set-Cookie"])
+        self.assertIn("SameSite=Strict", headers["Set-Cookie"])
+        cookie = headers["Set-Cookie"].split(";")[0]
+        self.assertEqual(self.req("/api/me", cookie=cookie)[1]["user"]["role"], "admin")
+        self.assertEqual(self.req("/api/notes", "POST", {"title":"x"}, cookie=cookie, client=None)[0], 403)
+        self.assertEqual(self.req("/api/notes", "POST", {"title":"web"}, cookie=cookie, client="web")[0], 201)
+        token = self.auth("login", "admin")[1]["token"]
+        self.assertEqual(self.req("/api/notes", token=token)[1]["notes"][0]["title"], "web")
+        for path in ["/webui", "/webui/app.js", "/webui/style.css"]:
+            self.assertEqual(self.req(path)[0], 200)
+        self.assertEqual(self.req("/api/auth/logout", "POST", {}, cookie=cookie, client="web")[0], 200)
+        self.assertEqual(self.req("/api/me", cookie=cookie)[0], 401)
+
+    def test_invalid_input(self):
+        self.assertEqual(self.req("/api/auth/setup", "POST", {"username":"bad name","password":"short"})[0], 400)
+        token = self.auth("setup", "admin")[1]["token"]
+        self.assertEqual(self.req("/api/notes", "POST", {"title":2}, token=token)[0], 400)
+        self.assertEqual(self.req("/api/notes", "POST", {"title":"x"*251}, token=token)[0], 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

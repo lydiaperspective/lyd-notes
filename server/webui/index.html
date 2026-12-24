@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>LYD Notes</title>
+  <link rel="stylesheet" href="/webui/style.css">
+  <script defer src="/webui/app.js"></script>
+</head>
+<body>
+  <header class="top"><a href="/webui" class="brand"><span class="mark">L</span> LYD Notes</a><span id="identity"></span><button id="logout" hidden>Sign out</button></header>
+  <main>
+    <section id="auth" class="auth">
+      <div class="auth-card">
+        <p class="eyebrow">YOUR PERSONAL WORKSPACE</p>
+        <h1 id="auth-title">Connecting…</h1>
+        <p id="auth-description">Checking the notes server.</p>
+        <form id="auth-form" hidden>
+          <label>Username<input id="username" autocomplete="username" required maxlength="40"></label>
+          <label>Password<input id="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+          <button id="auth-submit" class="primary" type="submit">Sign in</button>
+          <button id="auth-switch" type="button" class="link" hidden>Create an account</button>
+        </form>
+        <button id="retry" hidden>Retry connection</button>
+        <p id="auth-message" role="status"></p>
+      </div>
+    </section>
+    <section id="workspace" class="workspace" hidden>
+      <aside class="sidebar">
+        <div class="sidebar-top"><h2>Notes</h2><button id="new-note" class="primary">+ New</button></div>
+        <input id="search" type="search" placeholder="Search notes" aria-label="Search notes">
+        <button id="refresh" class="subtle">Refresh from server</button>
+        <div id="note-list" class="list"></div>
+      </aside>
+      <article class="editor">
+        <div id="empty" class="empty"><h2>Make room for your thoughts.</h2><p>Create a note or open one from your list.</p></div>
+        <div id="document" hidden>
+          <input id="title" class="note-title" placeholder="Untitled note" maxlength="250" aria-label="Note title">
+          <div class="toolbar" role="toolbar" aria-label="Markdown formatting">
+            <button data-format="bold" title="Bold (Ctrl+B)"><strong>B</strong></button>
+            <button data-format="italic" title="Italic (Ctrl+I)"><em>I</em></button>
+            <button data-format="strike" title="Strikethrough"><s>S</s></button>
+            <button data-format="heading" title="Heading">H1</button>
+            <button data-format="list" title="Bulleted list">• List</button>
+            <button data-format="number" title="Numbered list">1.</button>
+            <button data-format="task" title="Checklist">☐</button>
+            <button data-format="quote" title="Quote">❝</button>
+            <button data-format="code" title="Inline code">Code</button>
+            <button data-format="link" title="Link">Link</button>
+            <button id="preview-toggle">Preview</button>
+          </div>
+          <textarea id="body" placeholder="Start writing in Markdown…" maxlength="250000" aria-label="Note content"></textarea>
+          <div id="preview" class="preview" hidden></div>
+          <div class="editor-footer"><span id="save-state" role="status"></span><button id="delete" class="danger">Delete</button><button id="save" class="primary">Save &amp; sync</button></div>
+        </div>
+        <p id="workspace-message" role="alert"></p>
+      </article>
+    </section>
+  </main>
+</body>
+</html>
