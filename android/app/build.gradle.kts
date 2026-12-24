@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val keyFile = System.getenv("ANDROID_KEYSTORE_PATH")
+val storePass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+val keyAliasName = System.getenv("ANDROID_KEY_ALIAS")
+val keyPass = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: storePass
+val signingReady = listOf(keyFile, storePass, keyAliasName, keyPass).all { !it.isNullOrBlank() }
+
 android {
     namespace = "com.lyd.notes"
     compileSdk = 35
@@ -10,8 +16,25 @@ android {
         applicationId = "com.lyd.notes"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toInt() ?: 1000
+        versionName = providers.gradleProperty("releaseVersionName").orNull ?: "0.1.0"
+    }
+    signingConfigs {
+        if (signingReady) create("release") {
+            storeFile = file(requireNotNull(keyFile))
+            storePassword = storePass
+            keyAlias = keyAliasName
+            keyPassword = keyPass
+        }
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
+        release {
+            if (signingReady) signingConfig = signingConfigs.getByName("release")
+        }
     }
     buildFeatures { compose = true }
     compileOptions {

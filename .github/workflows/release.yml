@@ -1,0 +1,141 @@
+name: Signed Android release (Obtainium)
+on:
+  push:
+    tags: ['v*.*.*']
+    branches: [main]
+    paths: ['release-version.txt']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release version (vMAJOR.MINOR.PATCH)"
+        required: true
+        default: "v0.1.0"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s server -v
+      - run: node --check server/webui/app.js
+
+  build:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    name: Signed universal APK
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+          cache-read-only: true
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - id: version
+        name: Derive Android version
+        shell: bash
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            TAG="$(cat release-version.txt)"
+          fi
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+            echo "::error::Use a stable vMAJOR.MINOR.PATCH tag."
+            exit 1
+          fi
+          code=$(( BASH_REMATCH[1]*1000000 + BASH_REMATCH[2]*1000 + BASH_REMATCH[3] ))
+          if (( code < 1 || code > 2100000000 )); then exit 1; fi
+          printf 'tag=%s\nname=%s\ncode=%s\n' "$TAG" "${TAG#v}" "$code" >> "$GITHUB_OUTPUT"
+      - name: Test and lint
+        working-directory: android
+        run: gradle --no-daemon :app:testDebugUnitTest :app:lintRelease
+      - name: Build with the LYD development key
+        working-directory: android
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || secrets.ANDROID_SIGNING_KEY_ALIAS || 'lyd-dev' }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_KEYSTORE_BASE64:?Missing Android keystore secret}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Missing Android keystore password secret}"
+          if [[ "$ANDROID_KEY_ALIAS" != "lyd-dev" ]]; then
+            echo "::error::The configured signing alias must be lyd-dev."
+            exit 1
+          fi
+          umask 077
+          export ANDROID_KEYSTORE_PATH="$(mktemp "$RUNNER_TEMP/lyd-notes.XXXXXXXX.jks")"
+          trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          unset ANDROID_KEYSTORE_BASE64
+          gradle --no-daemon --no-configuration-cache :app:assembleRelease "-PreleaseVersionName=$VERSION_NAME" "-PreleaseVersionCode=$VERSION_CODE"
+          mkdir -p ../release-out
+          apk="../release-out/lyd-notes-v$VERSION_NAME-universal.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
+          (cd ../release-out && sha256sum ./*.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lyd-notes-signed-apk
+          path: release-out/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub release
+    needs: [build, server]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: lyd-notes-publish-${{ needs.build.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: lyd-notes-signed-apk
+          path: release-out
+      - name: Publish verified signed APK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (cd release-out && sha256sum -c SHA256SUMS.txt)
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            refs="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')"
+            if grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
+              echo "::error::Version tag already exists; use a new version."
+              exit 1
+            fi
+            gh release create "$TAG" release-out/*.apk release-out/SHA256SUMS.txt --target "$GITHUB_SHA" --title "LYD Notes $TAG" --generate-notes
+          else
+            gh release create "$TAG" release-out/*.apk release-out/SHA256SUMS.txt --verify-tag --title "LYD Notes $TAG" --generate-notes
+          fi

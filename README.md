@@ -48,7 +48,30 @@ cd android
 gradle :app:testDebugUnitTest :app:assembleDebug
 ```
 
-The debug APK is at `android/app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions runs the Android build and server tests in parallel and publishes the debug APK as a workflow artifact. It is not a production-signed release.
+The debug APK is at `android/app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions runs the Android build and server tests in parallel and publishes the debug APK as a workflow artifact. The debug APK uses the separate package `com.lyd.notes.debug` and is not a production-signed release.
+
+## Obtainium / signed releases
+
+Add this source URL in Obtainium:
+
+```text
+https://github.com/lydiaperspective/lyd-notes
+```
+
+Obtainium uses the public GitHub Releases, not the debug Actions artifact. Each release includes one universal APK, `lyd-notes-vMAJOR.MINOR.PATCH-universal.apk`, plus `SHA256SUMS.txt`. The release package is `com.lyd.notes`; the same **lyd-dev** signing key must be reused for every release so Android can install updates without uninstalling.
+
+Go to **Settings → Secrets and variables → Actions** in this repository and add the existing LYD keystore credentials:
+
+| Secret | Value |
+| --- | --- |
+| ANDROID_KEYSTORE_BASE64 | Base64 of your existing lyd-dev keystore file |
+| ANDROID_KEYSTORE_PASSWORD | Existing keystore password |
+| ANDROID_KEY_ALIAS | lyd-dev (also the default if this secret is omitted) |
+| ANDROID_KEY_PASSWORD | Existing key password; optional when identical to the store password |
+
+The alternate secret names used by LYD Slice (`ANDROID_SIGNING_KEYSTORE_BASE64`, `ANDROID_SIGNING_STORE_PASSWORD`, `ANDROID_SIGNING_KEY_ALIAS`, `ANDROID_SIGNING_KEY_PASSWORD`) are also supported. Do not create a replacement key, commit the keystore, or paste passwords into issues or chat. Repository secrets need to be configured per repo unless provided through an organization.
+
+To publish, update `release-version.txt` on main, push a new stable tag (e.g. `v0.1.1`), or manually run the **Signed Android release (Obtainium)** workflow from main with a new version. Version codes are computed as major × 1,000,000 + minor × 1,000 + patch, so versions should always increase. The initial target is `v0.1.0`. CI tests/lint, signs the release, verifies its signature and publishes only after the Android and server jobs succeed. A failed or already-existing tag is never overwritten.
 
 ## Sync behavior and limitations
 
