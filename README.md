@@ -1,0 +1,86 @@
+# LYD Notes
+
+Self-hosted Markdown notes with a native Android client and a same-origin browser workspace.
+
+## What's in the first milestone
+
+- Android (Kotlin, Jetpack Compose / Material 3): server discovery, account setup, sign-in, note search, creation, editing, Markdown formatting toolbar, preview, deletion, explicit save/sync and refresh.
+- Browser workspace at `/webui`: first-administrator setup, sign-up, sign-in, search, note editing, Markdown shortcuts, basic preview, save/sync and refresh.
+- Python 3.12 / SQLite API, packaged as a rootless Podman-compatible container. No database service required.
+
+The first account is the administrator; subsequent accounts are regular users. All users, including administrators, can access only their own notes. The admin role is reserved for future server administration. Both clients use the same API and database.
+
+## Start the server with Podman
+
+On a host with Podman and the Compose provider installed, using a normal user with UID/GID 1000:
+
+```sh
+git clone https://github.com/lydiaperspective/lyd-notes.git
+cd lyd-notes
+mkdir -p data
+cp .env.example .env
+podman compose up -d --build
+```
+
+The default bind address is **127.0.0.1**, port **8080**. To connect directly from your Android device on the LAN, edit `.env` first:
+
+```dotenv
+LYD_BIND=0.0.0.0
+LYD_PORT=8080
+LYD_ALLOW_REGISTRATION=1
+LYD_SECURE_COOKIE=0
+```
+
+Prefer binding to your actual trusted LAN interface IP instead of all interfaces where possible. Allow the selected TCP port in your host firewall only for your trusted network. The example uses a UID/GID 1000 bind mount and SELinux relabel; adjust user mapping and data permissions if your host account differs.
+
+Open `http://SERVER-IP:8080/webui` in your browser. On an empty database, create the admin account immediately, before making the service reachable by other users. On Android, type `SERVER-IP:8080` (or the full HTTPS address), check the connection, then create the administrator or sign in. If one client has already created the admin, use the same credentials in the other.
+
+**Security:** HTTP sends credentials and notes without transport encryption. Use it only on a trusted private network during setup. For remote access use a trusted HTTPS reverse proxy (or a private Tailscale HTTPS service), retain the loopback bind if the proxy is local, and set `LYD_SECURE_COOKIE=1` when the browser connects over HTTPS. Do not expose an uninitialized server to untrusted networks. The first person who completes setup becomes admin. Registration can be disabled with `LYD_ALLOW_REGISTRATION=0` after accounts are created; recreate the container to apply environment changes. There is no default password.
+
+The SQLite database (including WAL / SHM files) is in `./data`. Stop the container before copying the entire directory for a consistent backup; keep the backup private. Deleting this directory resets the server and destroys your notes.
+
+## Android builds
+
+The app needs Android 8.0+ (API 26), uses Kotlin 2.0.21, AGP 8.7.3, Gradle 8.9, Java 17 and compile SDK 35. Open the `android/` directory in Android Studio or run with Gradle 8.9 installed:
+
+```sh
+cd android
+gradle :app:testDebugUnitTest :app:assembleDebug
+```
+
+The debug APK is at `android/app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions runs the Android build and server tests in parallel and publishes the debug APK as a workflow artifact. It is not a production-signed release.
+
+## Sync behavior and limitations
+
+This is an online-first milestone: **Save & sync** writes a note to the server immediately; **Refresh from server** fetches notes saved by another device. Save your work before closing the editor. Offline editing/sync queues, local note caching, automatic background sync, account management, rich-text WYSIWYG editing, attachments and end-to-end encryption are not implemented yet. The browser Markdown preview supports a basic subset; Android uses CommonMark. Notes are Markdown text stored in SQLite, not encrypted at rest. Both clients warn on unsaved edits when navigating away; if another device modified a note, the API rejects stale updates/deletes instead of silently overwriting them. Copy your draft before refreshing and resolve the conflict manually.
+
+Passwords are salted and hashed with scrypt. Session tokens are randomly generated, hashed server-side, and expire after 30 days. Android encrypts its saved session token using Android Keystore; the browser uses a SameSite/HttpOnly cookie. Authentication attempts are limited per IP; for Internet-facing deployment, further hardening and independent security review are recommended.
+
+## Development
+
+```sh
+python -m unittest discover -s server -v
+node --check server/webui/app.js
+LYD_DB=./data/notes.sqlite3 LYD_PORT=8080 python server/app.py
+```
+
+The development server binds all interfaces; use only in a trusted environment.
+
+### API v1
+
+All responses are JSON. Send `X-Lyd-Client: android` or `X-Lyd-Client: web` for mutations and `Content-Type: application/json` when sending a body. Android sends its session as `Authorization: Bearer TOKEN`; browser requests use the session cookie.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | /api/status | Identify the service, version, setup and registration state |
+| POST | /api/auth/setup | Create first administrator with username/password |
+| POST | /api/auth/register | Create regular user with username/password |
+| POST | /api/auth/login | Sign in with username/password |
+| GET | /api/me | Current account |
+| POST | /api/auth/logout | Revoke session |
+| GET | /api/notes | List current user's notes |
+| POST | /api/notes | Create note with title/body |
+| PUT | /api/notes/{id} | Update title/body, supplying current version |
+| DELETE | /api/notes/{id} | Delete note, supplying current version |
+
+HTTP 409 signals an account/setup conflict or a stale note version.
