@@ -28,22 +28,28 @@ class SessionStore(context: Context) {
 
     fun token(): String? = runCatching {
         val blob = prefs.getString("encrypted_token", null) ?: return@runCatching null
-        val (iv, ciphertext) = blob.split(":", limit = 2)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
-        cipher.updateAAD(address.toByteArray(Charsets.UTF_8))
-        cipher.doFinal(Base64.decode(ciphertext, Base64.NO_WRAP)).toString(Charsets.UTF_8)
+        open(blob, address)
     }.getOrNull()
 
     fun save(address: String, token: String) {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        cipher.updateAAD(address.toByteArray(Charsets.UTF_8))
-        val bytes = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
-        val blob = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val blob = seal(token, address)
         check(prefs.edit().putString("address", address).putString("encrypted_token", blob).commit()) {
             "Could not save the session on this device."
         }
+    }
+    internal fun seal(value: String, aad: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
+            Base64.encodeToString(cipher.doFinal(value.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+    }
+    internal fun open(blob: String, aad: String): String {
+        val (iv, ciphertext) = blob.split(":", limit = 2)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
+        cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+        return cipher.doFinal(Base64.decode(ciphertext, Base64.NO_WRAP)).toString(Charsets.UTF_8)
     }
     fun clearToken() { prefs.edit().remove("encrypted_token").apply() }
     fun disconnect() { prefs.edit().clear().apply() }

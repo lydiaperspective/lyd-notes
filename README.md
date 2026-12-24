@@ -4,7 +4,7 @@ Self-hosted Markdown notes with a native Android client and a same-origin browse
 
 ## What's in the first milestone
 
-- Android (Kotlin, Jetpack Compose / Material 3): server discovery, account setup, sign-in, note search, creation, editing, Markdown formatting toolbar, preview, deletion, explicit save/sync and refresh.
+- Android (Kotlin, Jetpack Compose / Material 3): server discovery, account setup, sign-in, note search, creation, editing, Markdown formatting toolbar, preview, deletion, explicit save/sync and refresh, home-screen note widgets and an optional quick-note notification.
 - Browser workspace at `/webui`: first-administrator setup, sign-up, sign-in, search, note editing, Markdown shortcuts, basic preview, save/sync and refresh.
 - Python 3.12 / SQLite API, packaged as a rootless Podman-compatible container. No database service required.
 
@@ -72,6 +72,13 @@ Go to **Settings → Secrets and variables → Actions** in this repository and 
 The alternate secret names used by LYD Slice (`ANDROID_SIGNING_KEYSTORE_BASE64`, `ANDROID_SIGNING_STORE_PASSWORD`, `ANDROID_SIGNING_KEY_ALIAS`, `ANDROID_SIGNING_KEY_PASSWORD`) are also supported. Do not create a replacement key, commit the keystore, or paste passwords into issues or chat. Repository secrets need to be configured per repo unless provided through an organization.
 
 To publish, update `release-version.txt` on main, push a new stable tag (e.g. `v0.1.1`), or manually run the **Signed Android release (Obtainium)** workflow from main with a new version. Version codes are computed as major × 1,000,000 + minor × 1,000 + patch, so versions should always increase. The initial target is `v0.1.0`. CI tests/lint, signs the release, verifies its signature and publishes only after the Android and server jobs succeed. A failed or already-existing tag is never overwritten.
+
+## Android quick access (v0.1.1)
+
+- **Pin a note:** Save a note, then tap **Pin to home screen** in the editor. Confirm the launcher's widget request. Alternatively, long-press your home screen, open the widget picker, add **LYD Note**, and select any saved note. Add multiple widgets to display different notes.
+- The widget shows a title and a plain-text Markdown excerpt; tap it to open the original note. Resize it or use launcher reconfiguration (where supported) to pick another note. On save, delete, refresh, or successful sign-in, widgets are updated from the Android app's synced notes. Widgets do not independently poll the server.
+- **Quick note notification:** In LYD Notes, open **Settings → Quick note notification** and allow notifications when prompted on Android 13+. Tap the silent ongoing notification to open a fresh draft, then save it to sync. Turn the switch off to remove it. Android controls whether ongoing notifications can be dismissed; the app restores the enabled notification when reopened, after reboot, and after an app update.
+- A shortcut never silently discards an unsaved edit. Both features require a signed-in account. Logging out or changing servers clears local widget snapshots and cancels the notification. Widget snapshots are encrypted and tied to the device session; the launcher displays their contents openly, so don't pin sensitive notes. When the app is not running, a widget can show its last synced excerpt until the next sync or until the app detects session expiration.
 
 ## Sync behavior and limitations
 

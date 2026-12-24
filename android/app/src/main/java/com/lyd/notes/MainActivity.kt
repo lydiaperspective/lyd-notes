@@ -1,12 +1,20 @@
 package com.lyd.notes
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
 import android.text.Html
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -22,6 +30,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
@@ -30,7 +39,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.viewmodel.compose.viewModel
 import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
 import org.commonmark.parser.Parser
 import org.commonmark.renderer.html.HtmlRenderer
@@ -43,12 +51,39 @@ private val dark = darkColorScheme(primary = Color(0xFF8BD7BA), secondary = Colo
     background = Color(0xFF161E1C), surface = Color(0xFF202A27), primaryContainer = Color(0xFF245344))
 
 class MainActivity : ComponentActivity() {
+    private val model by viewModels<NotesModel>()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) acceptShortcut(intent)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) dark else light) {
-                NotesApp()
+                NotesApp(model, onPin = { note ->
+                    val requested = NoteWidgetProvider.pin(this, note)
+                    Toast.makeText(this, if (requested) "Confirm the widget on your home screen."
+                        else "Add LYD Note from your launcher's widget picker.", Toast.LENGTH_LONG).show()
+                })
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        acceptShortcut(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        model.resumeNotification()
+    }
+
+    private fun acceptShortcut(intent: Intent?) {
+        when (intent?.action) {
+            ACTION_NEW_NOTE -> model.shortcutRequest(NoteShortcut.New)
+            ACTION_OPEN_NOTE -> intent.getStringExtra(EXTRA_NOTE_ID)?.let {
+                model.shortcutRequest(NoteShortcut.Existing(it))
             }
         }
     }
@@ -56,7 +91,7 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NotesApp(model: NotesModel = viewModel()) {
+fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
     var discard by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var logout by remember { mutableStateOf(false) }
@@ -66,19 +101,22 @@ fun NotesApp(model: NotesModel = viewModel()) {
     }
     BackHandler(enabled = model.screen == Screen.EDIT) { goBack() }
     BackHandler(enabled = model.screen == Screen.AUTH) { model.changeServer() }
+    BackHandler(enabled = model.screen == Screen.SETTINGS) { model.closeSettings() }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(if (model.screen == Screen.EDIT) "Note" else "LYD Notes", fontWeight = FontWeight.SemiBold)
+                    Text(when (model.screen) { Screen.EDIT -> "Note"; Screen.SETTINGS -> "Settings"; else -> "LYD Notes" },
+                        fontWeight = FontWeight.SemiBold)
                 },
                 navigationIcon = {
                     if (model.screen == Screen.EDIT) TextButton(onClick = { goBack() }, enabled = !model.busy) { Text("Back") }
+                    else if (model.screen == Screen.SETTINGS) TextButton(onClick = model::closeSettings) { Text("Back") }
                     else if (model.screen == Screen.AUTH) TextButton(onClick = model::changeServer, enabled = !model.busy) { Text("Back") }
                 },
                 actions = {
-                    if (model.screen == Screen.NOTES) TextButton(onClick = { logout = true }, enabled = !model.busy) { Text("Sign out") }
+                    if (model.screen == Screen.NOTES) TextButton(onClick = model::settings, enabled = !model.busy) { Text("Settings") }
                 }
             )
         }
@@ -94,10 +132,13 @@ fun NotesApp(model: NotesModel = viewModel()) {
                 Screen.CONNECT -> Connection(model)
                 Screen.AUTH -> Account(model)
                 Screen.NOTES -> NotesList(model)
-                Screen.EDIT -> Editor(model, onDelete = { deleting = true })
+                Screen.EDIT -> Editor(model, onDelete = { deleting = true }, onPin = onPin)
+                Screen.SETTINGS -> NotesSettings(model, onLogout = { logout = true })
             }
         }
     }
+    if (model.shortcutConfirmation) Confirm("Open another note?", "Your current note has unsaved changes. Discard them and open the shortcut?",
+        onDismiss = { model.shortcutDecision(false) }, onConfirm = { model.shortcutDecision(true) })
     if (discard) Confirm("Discard changes?", "Changes that have not been saved will be lost.",
         onDismiss = { discard = false }, onConfirm = { discard = false; model.closeEditor() })
     if (deleting) Confirm("Delete note?", "This permanently removes the note from your server.",
@@ -218,7 +259,7 @@ private val formats = listOf(
 )
 
 @Composable
-private fun Editor(model: NotesModel, onDelete: () -> Unit) {
+private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Unit) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(model.title, { if (it.length <= 250) model.title = it }, enabled = !model.busy,
             label = { Text("Title") }, placeholder = { Text("Untitled note") }, singleLine = true,
@@ -254,6 +295,9 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit) {
                 enabled = !model.busy, placeholder = { Text("Start writing in Markdown…") },
                 modifier = Modifier.fillMaxWidth().weight(1f))
         }
+        model.current?.let { note ->
+            TextButton(onClick = { onPin(note) }, enabled = !model.busy && !model.dirty) { Text("Pin to home screen") }
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (model.current != null) TextButton(onClick = onDelete, enabled = !model.busy) {
                 Text("Delete", color = MaterialTheme.colorScheme.error)
@@ -264,7 +308,50 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit) {
     }
 }
 
-private fun markdownHtml(markdown: String): String {
+@Composable
+private fun NotesSettings(model: NotesModel, onLogout: () -> Unit) {
+    val context = LocalContext.current
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // Retain the user's preference; the system permission can be enabled later.
+        model.setQuickNoteEnabled(true)
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Text("Quick access", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Quick note notification", style = MaterialTheme.typography.titleMedium)
+                Text("Keep a notification in the shade. Tap it to start a new note.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = model.quickNoteEnabled, onCheckedChange = { enabled ->
+                if (enabled && Build.VERSION.SDK_INT >= 33 && !QuickNote.permissionGranted(context)) {
+                    permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else model.setQuickNoteEnabled(enabled)
+            })
+        }
+        if (model.quickNoteEnabled && !model.notificationAllowed) {
+            Text("Notifications are blocked by Android. Allow LYD Notes notifications in system settings.",
+                color = MaterialTheme.colorScheme.error)
+            OutlinedButton(onClick = {
+                context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+            }) { Text("Open notification settings") }
+        }
+        HorizontalDivider()
+        Text("Home-screen widgets", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("Open a saved note and choose Pin to home screen, or add LYD Note from your launcher's widget picker.")
+        Text("Widgets show note text on your home screen. Avoid pinning sensitive information.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        HorizontalDivider()
+        Text("Account", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(model.user?.username.orEmpty(), style = MaterialTheme.typography.titleMedium)
+        Text(model.address, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedButton(onClick = onLogout, enabled = !model.busy) { Text("Sign out") }
+    }
+}
+
+internal fun markdownHtml(markdown: String): String {
     val extensions = listOf(StrikethroughExtension.create())
     val parser = Parser.builder().extensions(extensions).build()
     val renderer = HtmlRenderer.builder().extensions(extensions).escapeHtml(true).sanitizeUrls(true).build()

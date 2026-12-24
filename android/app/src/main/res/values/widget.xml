@@ -1,0 +1,10 @@
+<resources>
+    <string name="note_widget_label">LYD Note</string>
+    <string name="note_widget_description">Show a saved note on your home screen</string>
+    <string name="widget_empty_title">LYD Notes</string>
+    <string name="widget_empty_body">Tap to open LYD Notes or configure this widget.</string>
+    <color name="widget_background">#F4F7F2</color>
+    <color name="widget_title_color">#17352D</color>
+    <color name="widget_body_color">#334B42</color>
+    <color name="widget_accent">#006E59</color>
+</resources>

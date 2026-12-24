@@ -1,0 +1,14 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/widget_background" android:orientation="vertical" android:padding="16dp">
+    <TextView android:id="@+id/widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/widget_empty_title" android:textColor="@color/widget_title_color"
+        android:textSize="17sp" android:textStyle="bold" android:maxLines="2" android:ellipsize="end"/>
+    <TextView android:id="@+id/widget_body" android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:layout_marginTop="7dp"
+        android:text="@string/widget_empty_body" android:textColor="@color/widget_body_color"
+        android:textSize="14sp" android:maxLines="12" android:ellipsize="end"/>
+    <TextView android:id="@+id/widget_footer" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="6dp" android:textSize="10sp" android:textColor="@color/widget_accent"
+        android:text="@string/note_widget_label"/>
+</LinearLayout>

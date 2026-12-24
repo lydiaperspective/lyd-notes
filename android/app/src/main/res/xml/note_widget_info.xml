@@ -1,0 +1,9 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="180dp" android:minHeight="105dp"
+    android:minResizeWidth="120dp" android:minResizeHeight="85dp"
+    android:targetCellWidth="3" android:targetCellHeight="2"
+    android:initialLayout="@layout/note_widget" android:previewLayout="@layout/note_widget"
+    android:description="@string/note_widget_description"
+    android:configure="com.lyd.notes.NoteWidgetConfigureActivity"
+    android:widgetCategory="home_screen" android:resizeMode="horizontal|vertical"
+    android:widgetFeatures="reconfigurable" android:updatePeriodMillis="0"/>
