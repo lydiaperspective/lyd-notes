@@ -313,7 +313,7 @@ private fun NotesSettings(model: NotesModel, onLogout: () -> Unit) {
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         // Retain the user's preference; the system permission can be enabled later.
-        model.setQuickNoteEnabled(true)
+        model.updateQuickNotePreference(true)
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -327,7 +327,7 @@ private fun NotesSettings(model: NotesModel, onLogout: () -> Unit) {
             Switch(checked = model.quickNoteEnabled, onCheckedChange = { enabled ->
                 if (enabled && Build.VERSION.SDK_INT >= 33 && !QuickNote.permissionGranted(context)) {
                     permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else model.setQuickNoteEnabled(enabled)
+                } else model.updateQuickNotePreference(enabled)
             })
         }
         if (model.quickNoteEnabled && !model.notificationAllowed) {

@@ -59,7 +59,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         if (address.isNotBlank()) connect()
     }
 
-    fun setQuickNoteEnabled(enabled: Boolean) {
+    fun updateQuickNotePreference(enabled: Boolean) {
         QuickNote.setEnabled(context, enabled)
         quickNoteEnabled = enabled
         notificationAllowed = QuickNote.canPost(context)

@@ -16,8 +16,8 @@ android {
         applicationId = "com.lyd.notes"
         minSdk = 26
         targetSdk = 35
-        versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toInt() ?: 1001
-        versionName = providers.gradleProperty("releaseVersionName").orNull ?: "0.1.1"
+        versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toInt() ?: 1002
+        versionName = providers.gradleProperty("releaseVersionName").orNull ?: "0.1.2"
     }
     signingConfigs {
         if (signingReady) create("release") {
@@ -52,6 +52,7 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.commonmark:commonmark:0.24.0")
     implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.24.0")

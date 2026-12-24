@@ -8,6 +8,10 @@
         android:layout_weight="1" android:layout_marginTop="7dp"
         android:text="@string/widget_empty_body" android:textColor="@color/widget_body_color"
         android:textSize="14sp" android:maxLines="12" android:ellipsize="end"/>
+    <ListView android:id="@+id/widget_checklist"
+        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:layout_marginTop="5dp" android:divider="@android:color/transparent"
+        android:dividerHeight="0dp" android:visibility="gone"/>
     <TextView android:id="@+id/widget_footer" android:layout_width="match_parent" android:layout_height="wrap_content"
         android:layout_marginTop="6dp" android:textSize="10sp" android:textColor="@color/widget_accent"
         android:text="@string/note_widget_label"/>
