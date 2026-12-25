@@ -407,7 +407,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         insertMarkdown("\n![Photo]($destination)\n")
         notice = "Photo attached."
     }
-    fun removePhoto(photo: DocumentBlock.Photo): Boolean {
+    internal fun removePhoto(photo: DocumentBlock.Photo): Boolean {
         if(busy || screen!=Screen.EDIT) return false
         val updated=removePhotoReference(body,photo)
         if(updated==null) { notice="The photo moved. Hold it again to remove it.";return false }
