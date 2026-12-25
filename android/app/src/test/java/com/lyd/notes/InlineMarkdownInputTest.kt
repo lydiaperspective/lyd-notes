@@ -118,6 +118,28 @@ class InlineMarkdownInputTest {
         assertEquals(TextRange(6,7),result.composition)
     }
 
+    @Test fun autocorrectOnEnterKeepsClosingMarkersOnFirstLine() {
+        val input = InlineMarkdownInput()
+        val previous = TextFieldValue("`helo`", TextRange(5), TextRange(1,5))
+        val result = input.edit(previous,value("`hello\n`",7))
+        assertEquals("`hello`\n",result.text)
+        assertEquals(8,result.selection.start)
+    }
+
+    @Test fun autocorrectOnSpaceKeepsEmphasisValid() {
+        val input = InlineMarkdownInput()
+        val previous = TextFieldValue("**helo**",TextRange(6),TextRange(2,6))
+        val result = input.edit(previous,value("**hello **",8))
+        assertEquals("**hello** ",result.text)
+        assertEquals("**hello world**",type(input,result,"world").text)
+    }
+
+    @Test fun multilinePasteDoesNotLeaveDanglingMarkers() {
+        val result = type(InlineMarkdownInput(), value("**abc**",5), "\nnext\n")
+        assertEquals("**abc**\n**next**\n",result.text)
+        assertEquals(result.text.length,result.selection.start)
+    }
+
     @Test fun displayedCaretMapsBackInsideHiddenClosingMarker() {
         for (marker in listOf("`","**","_","~~")) {
             val state = value(marker+"abc"+marker,marker.length+3)

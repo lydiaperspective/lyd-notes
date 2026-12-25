@@ -144,20 +144,59 @@ internal class InlineMarkdownInput {
             return TextFieldValue(previous.text.removeRange(pair.start, pair.end), TextRange(pair.start))
         }
 
-        if (pair.trimsEdges && added != null && added.isNotEmpty() && '\n' !in added && '\r' !in added) {
-            val left = previous.text.substring(pair.contentStart, a)
-            val right = previous.text.substring(b, pair.contentEnd)
-            val content = left + added + right
-            val leading = content.takeWhile(::horizontalSpace)
+        // Some soft keyboards replace their composing word while inserting a space
+        // or Enter. Detect the unchanged opener/closer, rather than assuming the edit
+        // touched only the previous caret.
+        val prefix = previous.text.substring(0, pair.contentStart)
+        val suffix = previous.text.substring(pair.contentEnd)
+        val newEnd = next.text.length - suffix.length
+        val editedContent = if (newEnd >= pair.contentStart && next.text.startsWith(prefix) &&
+            next.text.endsWith(suffix) && next.selection.collapsed &&
+            next.selection.start in pair.contentStart..newEnd)
+            next.text.substring(pair.contentStart, newEnd) else null
+        if (editedContent != null && '\n' in editedContent) {
+            val cursor = next.selection.start - pair.contentStart
+            val output = StringBuilder()
+            var mapped = -1
+            var start = 0
+            fun appendLine(end: Int) {
+                val line = editedContent.substring(start, end)
+                val formatted = wrapped(pair, line)
+                if (cursor in start..end && mapped < 0) {
+                    val local = cursor - start
+                    val leading = if (pair.trimsEdges) line.takeWhile(::horizontalSpace).length else 0
+                    val trailing = if (pair.trimsEdges) line.drop(leading).takeLastWhile(::horizontalSpace).length else 0
+                    val innerEnd = line.length - trailing
+                    mapped = output.length + when {
+                        local == 0 || formatted == line || local < leading -> local
+                        local <= innerEnd -> pair.opening.length + local
+                        else -> pair.opening.length + pair.closing.length + local
+                    }
+                }
+                output.append(formatted)
+            }
+            for (newline in Regex("\\r?\\n").findAll(editedContent)) {
+                appendLine(newline.range.first)
+                output.append(newline.value)
+                start = newline.range.last + 1
+                if (cursor == start) mapped = output.length
+            }
+            appendLine(editedContent.length)
+            return TextFieldValue(previous.text.replaceRange(pair.start, pair.end, output.toString()),
+                TextRange(pair.start + if (mapped >= 0) mapped else output.length))
+        }
+        if (pair.trimsEdges && editedContent != null && editedContent.isNotEmpty()) {
+            val cursor = next.selection.start - pair.contentStart
+            val leading = editedContent.takeWhile(::horizontalSpace)
             // A space at the beginning must precede the opener, not invalidate it.
-            if (leading.isNotEmpty() && a == pair.contentStart && added.all(::horizontalSpace)) {
-                val replacement = leading + pair.opening + content.drop(leading.length) + pair.closing
+            if (leading.isNotEmpty() && cursor <= leading.length) {
+                val replacement = leading + pair.opening + editedContent.drop(leading.length) + pair.closing
                 return TextFieldValue(previous.text.replaceRange(pair.start, pair.end, replacement),
                     TextRange(pair.start + leading.length + pair.opening.length))
             }
-            if (right.isEmpty()) {
-                val trailing = content.takeLastWhile(::horizontalSpace)
-                val inner = content.dropLast(trailing.length)
+            if (cursor == editedContent.length) {
+                val trailing = editedContent.takeLastWhile(::horizontalSpace)
+                val inner = editedContent.dropLast(trailing.length)
                 if (trailing.isNotEmpty() && inner.isNotBlank() && leading.isEmpty()) {
                     val closingAt = pair.contentStart + inner.length
                     val replacement = pair.opening + inner + pair.closing + trailing
