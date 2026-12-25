@@ -187,7 +187,10 @@ internal fun NoteDocument(model: NotesModel, focusToken: Int, requestFocus: () -
                     },
                     enabled = !model.busy, textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface,
                         fontSize = 17.sp, lineHeight = 26.sp), cursorBrush = SolidColor(colors.primary),
-                    visualTransformation = if (sourceMode) VisualTransformation.None else MarkdownVisualTransformation,
+                    visualTransformation = if (sourceMode) VisualTransformation.None else remember(field.selection) {
+                        if (field.selection.collapsed) MarkdownVisualTransformation.atCaret(field.selection.start)
+                        else MarkdownVisualTransformation
+                    },
                     decorationBox = { inner ->
                         Box(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                             if (body.text.isEmpty()) Text("Start writing…", color = colors.onSurfaceVariant,

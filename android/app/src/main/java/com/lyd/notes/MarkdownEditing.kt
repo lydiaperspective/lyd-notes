@@ -15,7 +15,10 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
 
 /** Keep portable Markdown as the source of truth; format only the displayed editor text. */
-internal fun markdownShortcut(previous: TextFieldValue, next: TextFieldValue): TextFieldValue {
+internal fun markdownShortcut(previous: TextFieldValue, next: TextFieldValue): TextFieldValue =
+    InlineMarkdownInput().edit(previous, next)
+
+internal fun basicMarkdownShortcut(previous: TextFieldValue, next: TextFieldValue): TextFieldValue {
     if (next.composition != null || !next.selection.collapsed) return next
     val cursor = next.selection.start
     val lineStart = next.text.lastIndexOf('\n', cursor - 1) + 1
@@ -57,13 +60,16 @@ internal fun markdownShortcut(previous: TextFieldValue, next: TextFieldValue): T
 }
 
 internal object MarkdownVisualTransformation : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
+    override fun filter(text: AnnotatedString): TransformedText = render(text, null)
+    fun atCaret(caret: Int): VisualTransformation = VisualTransformation { render(it, caret) }
+    private fun render(text: AnnotatedString, caret: Int?): TransformedText {
         val raw = text.text
         val hidden = BooleanArray(raw.length)
         val replacements = mutableMapOf<Int, Char>()
         val styles = mutableListOf<Triple<Int, Int, SpanStyle>>()
         var start = 0
         var fenced = false
+        var caretInInline = false
         for (line in raw.split('\n')) {
             val end = start + line.length
             if (line.startsWith("```")) {
@@ -90,20 +96,20 @@ internal object MarkdownVisualTransformation : VisualTransformation {
                     val quote = Regex("^> ").find(line)
                     if (quote != null) replacements[start] = '│'
                 }
-                val inline = Regex("(\\*\\*[^*]+\\*\\*|~~[^~]+~~|_[^_]+_|`[^`]+`)")
-                inline.findAll(line).forEach { match ->
-                    val style = when {
-                        match.value.startsWith("**") -> SpanStyle(fontWeight = FontWeight.Bold)
-                        match.value.startsWith("~~") -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                        match.value.startsWith("_") -> SpanStyle(fontStyle = FontStyle.Italic)
+                inlinePairs(line, start).forEach { pair ->
+                    // Empty toolbar pairs are placeholders only while the caret sits inside.
+                    if (pair.contentStart == pair.contentEnd && caret != pair.contentStart) return@forEach
+                    if (caret != null && caret in pair.start..pair.end) caretInInline = true
+                    val style = when (pair.opening) {
+                        "**", "__" -> SpanStyle(fontWeight = FontWeight.Bold)
+                        "~~" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+                        "_", "*" -> SpanStyle(fontStyle = FontStyle.Italic)
+                        "[" -> SpanStyle(textDecoration = TextDecoration.Underline)
                         else -> SpanStyle(fontFamily = FontFamily.Monospace)
                     }
-                    val markerLength = if (match.value.startsWith("**") || match.value.startsWith("~~")) 2 else 1
-                    val a = start + match.range.first
-                    val b = start + match.range.last + 1
-                    for (i in a until a + markerLength) hidden[i] = true
-                    for (i in b - markerLength until b) hidden[i] = true
-                    styles.add(Triple(a + markerLength, b - markerLength, style))
+                    for (i in pair.start until pair.contentStart) hidden[i] = true
+                    for (i in pair.contentEnd until pair.end) hidden[i] = true
+                    styles.add(Triple(pair.contentStart, pair.contentEnd, style))
                 }
             }
             start = end + 1
@@ -117,6 +123,9 @@ internal object MarkdownVisualTransformation : VisualTransformation {
         forward[raw.length] = output.length
         val reverse = IntArray(output.length + 1)
         for (i in forward.indices) reverse[forward[i]] = i
+        // Hidden closing markers map multiple source offsets to one displayed caret.
+        // Preserve the actual active caret (especially immediately before a closer).
+        if (caretInInline && caret != null && caret in forward.indices) reverse[forward[caret]] = caret
         for ((a, b, style) in styles) {
             if (forward[a] < forward[b]) output.addStyle(style, forward[a], forward[b])
         }
