@@ -54,12 +54,13 @@ $("auth-form").onsubmit = async event => {
 function canLeave() { return !dirty || confirm("Discard unsaved changes?"); }
 function setBusy(value) {
   busy = value;
-  for (const id of ["new-note","refresh","save","delete","logout","title","body","preview-toggle","tags","pinned","archived","note-link","photo-upload","export-backup","restore-backup"]) $(id).disabled = value;
+  for (const id of ["new-note","refresh","save","delete","logout","title","body","preview-toggle","tags","pinned","archived","note-link","photo-upload","lock-note","export-backup","restore-backup"]) $(id).disabled = value;
   for(const b of document.querySelectorAll("[data-format]")) b.disabled = value || selected?.kind === "canvas";
   for(const id of ["body","preview-toggle","photo-upload","note-link"]) $(id).disabled = value || selected?.kind === "canvas";
 }
 function select(note, force = false) {
   if (!force && (busy || !canLeave())) return;
+  if (selected?.locked && selected.id !== note?.id) api("/notes/"+selected.id+"/relock","POST",{}).catch(()=>{});
   selected = note; dirty = false; preview = false;
   show("empty", !note); show("document", !!note); show("preview", false); show("body", true);
   $("preview-toggle").textContent = "Preview";
@@ -68,15 +69,47 @@ function select(note, force = false) {
     $("tags").value = (note.tags || []).join(", "); $("pinned").checked = !!note.pinned; $("archived").checked = !!note.archived;
     $("save-state").textContent = note.id ? "Synced" : "New draft";
     show("delete", !!note.id);
+    show("lock-note", !!note.id);
+    $("lock-note").textContent = note.locked ? "Remove password lock" : "Lock note";
     if (note.kind === "canvas") {
       preview = true; show("body", false); show("preview", true);
       $("preview-toggle").textContent = "Canvas (edit on Android)";
       renderPreview();
     }
-  }
+  } else { $("title").value=""; $("body").value=""; $("preview").replaceChildren(); }
   setBusy(busy);
   $("workspace-message").textContent = ""; renderList();
 }
+function askPassword(title) {
+  return new Promise(resolve => {
+    const dialog=$("password-dialog"), input=$("note-password");
+    $("password-title").textContent=title; input.value=""; dialog.returnValue="";
+    $("password-cancel").onclick=()=>dialog.close("cancel");
+    dialog.addEventListener("close",()=>{ const value=dialog.returnValue==="confirm"?input.value:null; input.value=""; resolve(value); },{once:true});
+    dialog.showModal(); input.focus();
+  });
+}
+async function openSelected(note) {
+  if (busy || !canLeave()) return;
+  if (!note.locked) { select(note,true); return; }
+  const password = await askPassword("Unlock note");
+  if (password===null) return;
+  setBusy(true);
+  try { select(await api("/notes/"+note.id+"/unlock","POST",{password}),true); }
+  catch(e) { $("workspace-message").textContent=e.message; }
+  finally { setBusy(false); }
+}
+$("lock-note").onclick=async()=>{
+  if(!selected?.id || busy || dirty) { $("workspace-message").textContent="Save the note before changing its lock."; return; }
+  const password=await askPassword(selected.locked?"Remove note lock":"Lock note");
+  if(password===null) return;
+  setBusy(true);
+  try {
+    const note=await api("/notes/"+selected.id+"/lock","POST",{password,version:selected.version,locked:!selected.locked});
+    notes=notes.map(n=>n.id===note.id?note:n); select(null,true);
+  } catch(e) { $("workspace-message").textContent=e.message; }
+  finally { setBusy(false); }
+};
 function renderList() {
   const list = $("note-list"); list.replaceChildren();
   const q = $("search").value.toLowerCase();
@@ -90,9 +123,9 @@ function renderList() {
       (n.title + "\n" + n.body).toLowerCase().includes(q)).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||b.updated_at-a.updated_at)) {
     const button = document.createElement("button");
     button.classList.toggle("active", selected?.id === note.id);
-    const title = document.createElement("strong"); title.textContent = (note.pinned ? "📌 " : "") + (note.title || "Untitled");
+    const title = document.createElement("strong"); title.textContent = (note.locked ? "🔒 " : "") + (note.pinned ? "📌 " : "") + (note.title || "Untitled");
     const date = document.createElement("small"); date.textContent = new Date(note.updated_at).toLocaleString();
-    button.append(title,date); button.onclick = () => select(note); list.append(button);
+    button.append(title,date); button.onclick = () => openSelected(note); list.append(button);
   }
 }
 async function refresh(force = false) {
@@ -100,7 +133,7 @@ async function refresh(force = false) {
   setBusy(true); $("workspace-message").textContent = "";
   try {
     notes = (await api("/notes")).notes;
-    select(selected?.id ? notes.find(n=>n.id === selected.id) || null : null, true);
+    select(selected?.id && !selected.locked ? notes.find(n=>n.id === selected.id && !n.locked) || null : null, true);
   } catch(e) { $("workspace-message").textContent = e.message; }
   finally { setBusy(false); }
 }
@@ -109,7 +142,12 @@ $("search").oninput = renderList;
 $("show-archive").onchange = $("tag-filter").onchange = renderList;
 $("export-backup").onclick = async () => {
   try {
-    const backup = await api("/backup");
+    let backup;
+    if(notes.some(n=>n.locked)) {
+      const password=await askPassword("Confirm password to export private notes");
+      if(password===null) return;
+      backup=await api("/backup/export","POST",{password});
+    } else backup=await api("/backup");
     const url = URL.createObjectURL(new Blob([JSON.stringify(backup)], {type:"application/json"}));
     const link = document.createElement("a"); link.href = url; link.download = "lyd-notes-backup.json";
     link.click(); setTimeout(()=>URL.revokeObjectURL(url), 1000);
@@ -137,7 +175,7 @@ $("save").onclick = async () => {
   try {
     const data = {title:$("title").value,body:$("body").value,version:selected.version,kind:selected.kind||"text",archived:$("archived").checked,pinned:$("pinned").checked,tags:$("tags").value.split(",").map(t=>t.trim()).filter(Boolean)};
     const saved = await api(selected.id ? "/notes/"+selected.id : "/notes",selected.id ? "PUT":"POST",data);
-    notes = [saved,...notes.filter(n=>n.id!==saved.id)]; select(saved,true);
+    notes = [saved.locked?{...saved,body:""}:saved,...notes.filter(n=>n.id!==saved.id)]; select(saved,true);
   } catch(e) { $("workspace-message").textContent = e.message; }
   finally { setBusy(false); }
 };
@@ -225,7 +263,7 @@ function inline(parent, value) {
       const internal = destination.match(/^\/note\/([a-f0-9-]{36})$/);
       if (internal) {
         const link = document.createElement("button"); link.className = "link"; link.textContent = label;
-        link.onclick = () => { const note = notes.find(n=>n.id===internal[1]); if(note) select(note); else $("workspace-message").textContent="Linked note unavailable."; };
+        link.onclick = () => { const note = notes.find(n=>n.id===internal[1]); if(note) openSelected(note); else $("workspace-message").textContent="Linked note unavailable."; };
         parent.append(link); start=match.index+token.length; continue;
       }
       tag="span";content=label+" ("+destination+")";

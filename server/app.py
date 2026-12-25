@@ -63,6 +63,16 @@ def init():
                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS notes_owner ON notes(user_id, updated_at);
+            CREATE TABLE IF NOT EXISTS note_grants (
+                session TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+                note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                expires INTEGER NOT NULL, PRIMARY KEY(session,note_id)
+            );
+            CREATE TABLE IF NOT EXISTS note_devices (
+                session TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+                note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                secret_hash TEXT NOT NULL, PRIMARY KEY(session,note_id)
+            );
             CREATE TABLE IF NOT EXISTS photos (
                 id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 data BLOB NOT NULL
@@ -74,6 +84,7 @@ def init():
             ("pinned", "INTEGER NOT NULL DEFAULT 0"),
             ("tags", "TEXT NOT NULL DEFAULT '[]'"),
             ("kind", "TEXT NOT NULL DEFAULT 'text'"),
+            ("locked", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in columns:
                 con.execute(f"ALTER TABLE notes ADD COLUMN {name} {definition}")
@@ -111,9 +122,13 @@ def profile(user):
     return {"username": user["username"], "role": user["role"]}
 
 
-def note_json(row):
-    return {**{k: row[k] for k in ("id", "title", "body", "version", "created_at", "updated_at")},
-            "archived": bool(row["archived"]), "pinned": bool(row["pinned"]), "tags": json.loads(row["tags"]), "kind": row["kind"]}
+def note_json(row, unlocked=False):
+    result = {**{k: row[k] for k in ("id", "title", "body", "version", "created_at", "updated_at")},
+              "archived": bool(row["archived"]), "pinned": bool(row["pinned"]), "tags": json.loads(row["tags"]),
+              "kind": row["kind"], "locked": bool(row["locked"])}
+    if result["locked"] and not unlocked:
+        result["body"] = ""
+    return result
 
 
 def metadata(data, previous=None):
@@ -217,6 +232,15 @@ class Handler(BaseHTTPRequestHandler):
         check(row is not None, 401, "Session expired. Sign in again.")
         return row
 
+    def has_grant(self, con, id_):
+        return bool(con.execute("SELECT 1 FROM note_grants WHERE session=? AND note_id=? AND expires>?",
+                                (digest(self.token()), id_, int(time.time()))).fetchone())
+
+    def require_password(self, user, password):
+        self.auth_limit()
+        check(isinstance(password, str) and len(password) <= 256, 400, "Invalid password.")
+        check(hmac.compare_digest(password_hash(password, user["salt"]), user["password_hash"]), 403, "Incorrect password.")
+
     def auth_limit(self):
         now = time.monotonic()
         ip = self.client_address[0]
@@ -306,11 +330,22 @@ class Handler(BaseHTTPRequestHandler):
                 id_ = path.rsplit("/", 1)[-1]
                 row = con.execute("SELECT data FROM photos WHERE id=? AND user_id=?", (id_, owner)).fetchone()
                 check(row is not None, 404, "Photo not found.")
+                locked = con.execute("SELECT id FROM notes WHERE user_id=? AND locked=1 AND instr(body,?)>0",
+                                     (owner, "/api/photos/" + id_))
+                check(all(self.has_grant(con, r["id"]) for r in locked), 423, "Unlock the photo's note first.")
                 return self.common(200, "image/jpeg", row["data"])
-            elif method == "GET" and path == "/api/backup":
+            elif (method, path) in (("GET", "/api/backup"), ("POST", "/api/backup/export")):
+                con.execute("BEGIN")
+                if method == "POST":
+                    self.require_password(user, self.payload().get("password"))
+                else:
+                    check(not con.execute("SELECT 1 FROM notes WHERE user_id=? AND locked=1 LIMIT 1", (owner,)).fetchone(),
+                          423, "Confirm your account password to export locked notes.")
+                total_photo_bytes = con.execute("SELECT COALESCE(SUM(length(data)),0) FROM photos WHERE user_id=?",(owner,)).fetchone()[0]
+                check(total_photo_bytes * 4 // 3 <= MAX_BACKUP, 413, "Backup exceeds 32 MB.")
                 rows = con.execute("SELECT * FROM notes WHERE user_id=? ORDER BY id", (owner,))
                 photos = con.execute("SELECT id,data FROM photos WHERE user_id=?", (owner,))
-                result = {"format": "lyd-notes-backup", "version": 1, "notes": [note_json(row) for row in rows],
+                result = {"format": "lyd-notes-backup", "version": 1, "notes": [note_json(row, unlocked=True) for row in rows],
                           "photos": [{"id": p["id"], "data": base64.b64encode(p["data"]).decode("ascii")} for p in photos]}
                 check(len(json.dumps(result, ensure_ascii=False).encode()) <= MAX_BACKUP, 413, "Backup exceeds 32 MB; contact your server administrator.")
                 status = 200
@@ -345,6 +380,8 @@ class Handler(BaseHTTPRequestHandler):
                     seen.add(id_)
                     title, body = self.note_fields(record)
                     flags = metadata(record)
+                    locked = record.get("locked", False)
+                    check(type(locked) is bool, 400, "Invalid lock flag.")
                     validate_canvas(body, flags[-1])
                     existing = con.execute("SELECT user_id FROM notes WHERE id=?", (id_,)).fetchone()
                     if existing:
@@ -355,8 +392,8 @@ class Handler(BaseHTTPRequestHandler):
                     updated = record.get("updated_at")
                     check(all(type(t) is int and 0 <= t <= 253402300799999 for t in (created, updated)),
                           400, "Invalid backup timestamps.")
-                    con.execute("""INSERT INTO notes(id,user_id,title,body,version,created_at,updated_at,archived,pinned,tags,kind)
-                                   VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (id_, owner, title, body, 1, created, updated, *flags))
+                    con.execute("""INSERT INTO notes(id,user_id,title,body,version,created_at,updated_at,archived,pinned,tags,kind,locked)
+                                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (id_, owner, title, body, 1, created, updated, *flags, int(locked)))
                     imported += 1
                 result, status = {"imported": imported, "skipped": skipped}, 200
             elif method == "POST" and path == "/api/notes":
@@ -369,6 +406,42 @@ class Handler(BaseHTTPRequestHandler):
                 con.execute("""INSERT INTO notes(id,user_id,title,body,version,created_at,updated_at,archived,pinned,tags,kind)
                                VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (id_, owner, title, body, 1, now, now, *flags))
                 result, status = note_json(con.execute("SELECT * FROM notes WHERE id=?", (id_,)).fetchone()), 201
+            elif method == "POST" and re.fullmatch(r"/api/notes/[a-f0-9-]{36}/(lock|unlock|relock)", path):
+                _, id_, action = path.rsplit("/", 2)
+                data = self.payload()
+                con.execute("BEGIN IMMEDIATE")
+                row = con.execute("SELECT * FROM notes WHERE id=? AND user_id=?", (id_, owner)).fetchone()
+                check(row is not None, 404, "Note not found.")
+                session = digest(self.token())
+                if action == "relock":
+                    con.execute("DELETE FROM note_grants WHERE session=? AND note_id=?", (session,id_))
+                    result = {"ok": True}
+                elif action == "lock":
+                    self.require_password(user, data.get("password"))
+                    locked = data.get("locked")
+                    check(type(locked) is bool and data.get("version") == row["version"], 409, "Refresh the note and try again.")
+                    con.execute("UPDATE notes SET locked=?,version=version+1,updated_at=? WHERE id=? AND user_id=?",
+                                (int(locked),int(time.time()*1000),id_,owner))
+                    con.execute("DELETE FROM note_grants WHERE note_id=?", (id_,))
+                    con.execute("DELETE FROM note_devices WHERE note_id=?", (id_,))
+                    result = note_json(con.execute("SELECT * FROM notes WHERE id=?", (id_,)).fetchone())
+                else:
+                    check(row["locked"], 409, "This note is not locked.")
+                    if "password" in data:
+                        self.require_password(user,data["password"])
+                        key = data.get("device_key")
+                        if key is not None:
+                            check(isinstance(key,str) and re.fullmatch(r"[a-f0-9]{64}",key),400,"Invalid device key.")
+                            con.execute("INSERT OR REPLACE INTO note_devices VALUES(?,?,?)",(session,id_,digest(key)))
+                    else:
+                        self.auth_limit()
+                        key = data.get("device_key")
+                        device = con.execute("SELECT secret_hash FROM note_devices WHERE session=? AND note_id=?",(session,id_)).fetchone()
+                        check(isinstance(key,str) and len(key)==64 and device is not None and
+                              hmac.compare_digest(digest(key),device["secret_hash"]),403,"Biometric access expired; use your password.")
+                    con.execute("INSERT OR REPLACE INTO note_grants VALUES(?,?,?)",(session,id_,int(time.time())+900))
+                    result = note_json(row, unlocked=True)
+                status = 200
             elif method in ("PUT", "DELETE") and re.fullmatch(r"/api/notes/[a-f0-9-]{36}", path):
                 id_ = path.rsplit("/", 1)[-1]
                 data = self.payload()
@@ -377,6 +450,7 @@ class Handler(BaseHTTPRequestHandler):
                 con.execute("BEGIN IMMEDIATE")
                 row = con.execute("SELECT * FROM notes WHERE id=? AND user_id=?", (id_, owner)).fetchone()
                 check(row is not None, 404, "Note not found.")
+                check(not row["locked"] or self.has_grant(con,id_), 423, "Unlock this note first.")
                 check(row["version"] == version, 409, "This note changed on another device. Copy your draft before refreshing.")
                 if method == "DELETE":
                     con.execute("DELETE FROM notes WHERE id=? AND user_id=?", (id_, owner))
@@ -388,7 +462,7 @@ class Handler(BaseHTTPRequestHandler):
                     con.execute("""UPDATE notes SET title=?,body=?,archived=?,pinned=?,tags=?,kind=?,version=version+1,updated_at=?
                                    WHERE id=? AND user_id=?""",
                                 (title, body, *flags, int(time.time()*1000), id_, owner))
-                    result = note_json(con.execute("SELECT * FROM notes WHERE id=?", (id_,)).fetchone())
+                    result = note_json(con.execute("SELECT * FROM notes WHERE id=?", (id_,)).fetchone(), unlocked=True)
                 status = 200
             else:
                 raise ApiError(404, "Not found.")

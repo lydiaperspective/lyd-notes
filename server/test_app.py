@@ -158,6 +158,41 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertEqual(changed["kind"],"canvas")
 
+    def test_lock_isolation_unlock_and_backup(self):
+        first = self.auth("setup","admin")[1]["token"]
+        second = self.auth("login","admin")[1]["token"]
+        stranger = self.auth("register","stranger")[1]["token"]
+        photo = base64.b64encode(b"\xff\xd8\xffsecret\xff\xd9").decode()
+        photo_id = self.req("/api/photos","POST",{"data":photo},token=first)[1]["id"]
+        image_path = "/api/photos/" + photo_id
+        body = "Secret ![Photo](" + image_path + ")"
+        note = self.req("/api/notes","POST",{"title":"Private","body":body},token=first)[1]
+        path = "/api/notes/" + note["id"]
+        lock = {"password":"my-test-password","locked":True,"version":1}
+        code, result, _ = self.req(path+"/lock","POST",lock,token=first)
+        self.assertEqual(code,200)
+        self.assertTrue(result["locked"])
+        self.assertEqual(result["body"],"")
+        self.assertEqual(self.req("/api/notes",token=second)[1]["notes"][0]["body"],"")
+        self.assertEqual(self.req(image_path,token=second)[0],423)
+        self.assertEqual(self.req(path,"PUT",{"title":"Oops","body":"","version":2},token=second)[0],423)
+        self.assertEqual(self.req(path+"/unlock","POST",{"password":"my-test-password"},token=stranger)[0],404)
+        self.assertEqual(self.req(path+"/unlock","POST",{"password":"incorrect"},token=second)[0],403)
+        device = "f"*64
+        self.assertEqual(self.req(path+"/unlock","POST",{"password":"my-test-password","device_key":device},token=first)[1]["body"],body)
+        self.assertEqual(self.req(image_path,token=first)[0],200)
+        self.assertEqual(self.req(image_path,token=second)[0],423)
+        self.assertEqual(self.req("/api/backup",token=first)[0],423)
+        backup = self.req("/api/backup/export","POST",{"password":"my-test-password"},token=first)[1]
+        self.assertEqual(backup["notes"][0]["body"],body)
+        self.assertTrue(backup["notes"][0]["locked"])
+        self.assertEqual(self.req(path+"/relock","POST",{},token=first)[0],200)
+        self.assertEqual(self.req(image_path,token=first)[0],423)
+        self.assertEqual(self.req(path+"/unlock","POST",{"device_key":device},token=second)[0],403)
+        self.assertEqual(self.req(path+"/unlock","POST",{"device_key":device},token=first)[1]["body"],body)
+        self.assertEqual(self.req(path+"/lock","POST",{"password":"my-test-password","locked":False,"version":2},token=first)[0],200)
+        self.assertEqual(self.req("/api/notes",token=second)[1]["notes"][0]["body"],body)
+
     def test_invalid_input(self):
         self.assertEqual(self.req("/api/auth/setup", "POST", {"username":"bad name","password":"short"})[0], 400)
         token = self.auth("setup", "admin")[1]["token"]

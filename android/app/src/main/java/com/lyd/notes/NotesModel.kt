@@ -50,6 +50,8 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         private set
     var error by mutableStateOf("")
         private set
+    var unlockTarget by mutableStateOf<Note?>(null)
+        private set
     var current by mutableStateOf<Note?>(null)
         private set
     var kind by mutableStateOf("text")
@@ -110,13 +112,14 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
                 if (note == null) {
                     closeEditorInternal()
                     error = "That note is no longer available on this account."
-                } else openInternal(note)
+                } else if (note.locked) unlockTarget = note else openInternal(note)
             }
         }
     }
 
     private fun clearSession() {
         ReminderStore(context).clear()
+        BiometricNoteAccess(context).clear()
         token = null
         store.clearToken()
         runCatching { widgetStore.clear() }
@@ -205,7 +208,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     }
     fun updateMetadata(note: Note, archived: Boolean = note.archived, pinned: Boolean = note.pinned, tags: List<String> = note.tags) = task {
         val saved = api().updateMetadata(note, archived, pinned, tags)
-        notes = notes.map { if (it.id == saved.id) saved else it }
+        notes = notes.map { if (it.id == saved.id) (if (saved.locked) saved.copy(body = "") else saved) else it }
         if (current?.id == saved.id) current = saved
         widgetStore.update(saved)
     }
@@ -222,8 +225,8 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         notice = "Photo attached. Save the note to keep its link."
     }
     suspend fun photo(id: String) = api().photo(id)
-    fun exportBackup(uri: Uri) = task {
-        val json = api().exportBackup().toString()
+    fun exportBackup(uri: Uri, password: String? = null) = task {
+        val json = api().exportBackup(password).toString()
         withContext(Dispatchers.IO) {
             context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
                 ?: error("Could not open backup file.")
@@ -255,9 +258,24 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     }
     fun open(note: Note?) {
         if (busy) return
-        openInternal(note)
+        if (note?.locked == true) unlockTarget = note else openInternal(note)
+    }
+    fun cancelUnlock() { unlockTarget = null }
+    fun unlock(note: Note, password: String?, deviceKey: String?, onSuccess: () -> Unit = {}) = task {
+        val opened = api().unlock(note.id, password, deviceKey)
+        unlockTarget = null
+        openInternal(opened)
+        onSuccess()
+    }
+    fun changeLock(note: Note, locked: Boolean, password: String) = task {
+        val saved = api().lock(note, locked, password)
+        notes = notes.map { if (it.id == saved.id) saved else it }
+        widgetStore.update(saved)
+        if (current?.id == saved.id) closeEditorInternal()
+        notice = if (locked) "Note locked." else "Note lock removed."
     }
     private fun openInternal(note: Note?) {
+        closeGrant(note?.id)
         current = note; kind = note?.kind ?: "text"; title = note?.title.orEmpty(); body = TextFieldValue(note?.body.orEmpty())
         preview = false; error = ""; screen = Screen.EDIT
     }
@@ -265,12 +283,20 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         if (busy) return
         closeEditorInternal()
     }
+    private fun closeGrant(next: String? = null) {
+        val old = current?.takeIf { it.locked && it.id != next } ?: return
+        val connection = api()
+        viewModelScope.launch {
+            try { connection.relock(old.id) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+        }
+    }
     private fun closeEditorInternal() {
+        closeGrant()
         current = null; title = ""; body = TextFieldValue(""); error = ""; screen = Screen.NOTES
     }
     fun save() = task {
         val saved = api().save(current, title, body.text, kind)
-        notes = listOf(saved) + notes.filterNot { it.id == saved.id }
+        notes = listOf(if (saved.locked) saved.copy(body = "") else saved) + notes.filterNot { it.id == saved.id }
         current = saved; title = saved.title
         widgetStore.update(saved)
     }
@@ -290,7 +316,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         // Always remove locally displayed account data, even if the server is offline.
         clearSession()
         user = null; notes = emptyList(); pendingShortcut = null; shortcutConfirmation = false
-        current = null; title = ""; body = TextFieldValue("")
+        current = null; unlockTarget = null; title = ""; body = TextFieldValue("")
         authMode = "login"
         screen = Screen.AUTH
         if (!revoked) {

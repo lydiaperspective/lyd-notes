@@ -44,6 +44,7 @@
           <label>Tags (comma-separated)<input id="tags" maxlength="3300"></label>
           <label><input id="pinned" type="checkbox"> Pin to top</label>
           <label><input id="archived" type="checkbox"> Archive</label>
+          <button id="lock-note">Lock note</button>
           <div class="toolbar" role="toolbar" aria-label="Markdown formatting">
             <button data-format="bold" title="Bold (Ctrl+B)"><strong>B</strong></button>
             <button data-format="italic" title="Italic (Ctrl+I)"><em>I</em></button>
@@ -68,5 +69,13 @@
       </article>
     </section>
   </main>
+  <dialog id="password-dialog">
+    <form method="dialog">
+      <h2 id="password-title">Confirm your password</h2>
+      <label>Account password<input id="note-password" type="password" autocomplete="current-password" maxlength="256" required></label>
+      <button type="button" id="password-cancel">Cancel</button>
+      <button value="confirm" class="primary">Confirm</button>
+    </form>
+  </dialog>
 </body>
 </html>
