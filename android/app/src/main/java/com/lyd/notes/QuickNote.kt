@@ -41,7 +41,7 @@ internal object QuickNote {
 
     fun restore(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
-        if (!enabled(context) || SessionStore(context).token() == null || !permissionGranted(context)) {
+        if (!enabled(context) || SessionStore(context).storageScope() == null || !permissionGranted(context)) {
             cancel(context)
             return
         }

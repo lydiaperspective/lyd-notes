@@ -26,6 +26,12 @@ class SessionStore(context: Context) {
         get() = prefs.getString("address", "").orEmpty()
         set(value) { prefs.edit().putString("address", value).apply() }
 
+    var localFolder: String?
+        get() = prefs.getString("local_folder", null)
+        set(value) { prefs.edit().putString("local_folder", value).apply() }
+
+    fun storageScope(): String? = localFolder?.let { "folder:$it" } ?: token()?.let { "$address:$it" }
+
     fun token(): String? = runCatching {
         val blob = prefs.getString("encrypted_token", null) ?: return@runCatching null
         open(blob, address)

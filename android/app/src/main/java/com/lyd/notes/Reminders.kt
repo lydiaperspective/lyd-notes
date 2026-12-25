@@ -38,7 +38,7 @@ internal class ReminderStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("reminders", Context.MODE_PRIVATE)
     private val alarm = context.getSystemService(AlarmManager::class.java)
     private val notifications = context.getSystemService(NotificationManager::class.java)
-    private fun scope() = session.token()?.let { "reminders:${session.address}:$it" }
+    private fun scope() = session.storageScope()?.let { "reminders:$it" }
     fun all(): List<Reminder> = runCatching {
         val scope = scope() ?: return emptyList()
         val blob = prefs.getString("records", null) ?: return emptyList()

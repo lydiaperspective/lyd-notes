@@ -104,7 +104,9 @@ class ChecklistToggleReceiver : BroadcastReceiver() {
         val (action, signature) = store.queue(snapshot, intent.getIntExtra(EXTRA_LINE, -1)) ?: return
         val pendingResult = goAsync()
         val worker = OneTimeWorkRequestBuilder<ChecklistSyncWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setConstraints(Constraints.Builder().apply {
+                if(SessionStore(context).localFolder==null) setRequiredNetworkType(NetworkType.CONNECTED)
+            }.build())
             .setInputData(workDataOf("action" to action.id, "scope" to signature))
             .build()
         fun failed() {
@@ -135,10 +137,7 @@ class ChecklistSyncWorker(context: Context, parameters: WorkerParameters) : Coro
         val store = WidgetStore(applicationContext)
         val action = store.pendingAction(actionId, signature) ?: return Result.success()
         val session = SessionStore(applicationContext)
-        val address = session.address
-        val token = session.token() ?: return Result.success()
-        if (sha256("widget:$address:$token") != signature || store.scopeSignature() != signature) return Result.success()
-        val api = Api(address, token)
+        if (store.scopeSignature() != signature) return Result.success()
         fun finish(message: String? = null): Result {
             store.complete(action, signature, message)
             NoteWidgetProvider.renderNote(applicationContext, action.noteId)
@@ -146,6 +145,7 @@ class ChecklistSyncWorker(context: Context, parameters: WorkerParameters) : Coro
         }
         fun stillCurrent() = store.scopeSignature() == signature
         try {
+            val api = sourceFor(applicationContext) ?: return finish("Notes storage unavailable")
             // Re-read the latest content and version. Changes to checkbox marks
             // may merge, but edits to the text or list order require a fresh tap.
             repeat(4) {
