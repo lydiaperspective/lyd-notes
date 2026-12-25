@@ -1,0 +1,26 @@
+# Rootless Podman Quadlet. Copy to ~/.config/containers/systemd/.
+# BEFORE starting, replace the host data path with your existing absolute
+# compose data directory and match your existing bind address/port/settings.
+[Unit]
+Description=LYD Notes sync server
+
+[Container]
+Image=ghcr.io/lydiaperspective/lyd-notes-server:stable
+ContainerName=lyd-notes
+AutoUpdate=registry
+# The image already declares an HTTP health check.
+Notify=healthy
+UserNS=keep-id
+User=1000
+Group=1000
+PublishPort=127.0.0.1:8080:8080
+Volume=%h/lyd-notes/data:/data:Z
+Environment=LYD_ALLOW_REGISTRATION=1
+Environment=LYD_SECURE_COOKIE=0
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

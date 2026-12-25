@@ -39,6 +39,14 @@ Open `http://SERVER-IP:8080/webui` in your browser. On an empty database, create
 
 The SQLite database (including WAL / SHM files) is in `./data`. Stop the container before copying the entire directory for a consistent backup; keep the backup private. Deleting this directory resets the server and destroys your notes.
 
+## Optional automatic server updates
+
+For a rootless Podman host, the [automatic-update deployment guide](deploy/README.md)
+provides a systemd Quadlet template using the tested GitHub Container Registry
+image. Once configured, Podman checks for new server/WebUI images and replaces
+the container while keeping your existing data directory and account settings.
+The original Compose source-build deployment remains supported.
+
 ## Android builds
 
 The app needs Android 8.0+ (API 26), uses Kotlin 2.0.21, AGP 8.7.3, Gradle 8.9, Java 17 and compile SDK 35. Open the `android/` directory in Android Studio or run with Gradle 8.9 installed:
