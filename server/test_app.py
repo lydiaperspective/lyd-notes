@@ -105,7 +105,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.req("/api/notes", "POST", {"title":"web"}, cookie=cookie, client="web")[0], 201)
         token = self.auth("login", "admin")[1]["token"]
         self.assertEqual(self.req("/api/notes", token=token)[1]["notes"][0]["title"], "web")
-        for path in ["/webui", "/webui/app.js", "/webui/style.css"]:
+        for path in ["/webui", "/webui/app.js", "/webui/editor.js", "/webui/canvas.js", "/webui/reminders.js", "/webui/style.css"]:
             self.assertEqual(self.req(path)[0], 200)
         self.assertEqual(self.req("/api/auth/logout", "POST", {}, cookie=cookie, client="web")[0], 200)
         self.assertEqual(self.req("/api/me", cookie=cookie)[0], 401)

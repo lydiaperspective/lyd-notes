@@ -1,0 +1,18 @@
+"use strict";
+// Browser-local reminders mirror the Android device-local model. No note content
+// is stored. They are cleared at sign-out and never represented as reliable alarms.
+window.LydReminders=class{
+ constructor(){this.key=null;this.values=[];const id=x=>document.getElementById(x);this.id=id;
+ id("open-reminders").onclick=()=>{this.render();id("reminder-dialog").showModal();};
+ id("reminder-form").onsubmit=e=>{e.preventDefault();const title=id("reminder-title").value.trim(),next=new Date(id("reminder-time").value).getTime();if(!title||!Number.isFinite(next)||next<=Date.now()){id("reminder-message").textContent="Choose a future date and time.";return;}this.values.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2),title,next,repeat:id("reminder-repeat").value,completed:false,last:0});this.save();this.render();e.target.reset();};
+ id("allow-notifications").onclick=async()=>{try{if(!("Notification" in window))throw Error("Browser notifications unavailable. Reminders still appear in this page.");const p=await Notification.requestPermission();id("reminder-message").textContent=p==="granted"?"Notifications enabled.":"Notifications not enabled; reminders appear in the page.";}catch(e){id("reminder-message").textContent=e.message;}};
+ setInterval(()=>this.tick(),1000);
+ }
+ enter(user){this.key="lyd-reminders:"+user.username.toLowerCase();try{this.values=JSON.parse(localStorage.getItem(this.key)||"[]");if(!Array.isArray(this.values))this.values=[];}catch(_){this.values=[];}}
+ leave(){if(this.key)try{localStorage.removeItem(this.key);}catch(_){}this.key=null;this.values=[];this.id("reminder-toast").hidden=true;this.id("reminder-toast").replaceChildren();this.id("reminder-list").replaceChildren();}
+ save(){if(this.key)try{localStorage.setItem(this.key,JSON.stringify(this.values));}catch(_){this.id("reminder-message").textContent="Browser storage is unavailable; reminders will be lost when this page closes.";}}
+ complete(r){r.completed=true;if(r.repeat==="none")r.next=0;this.save();this.render();this.id("reminder-toast").hidden=true;}
+ tick(){if(!this.key)return;let changed=false;for(const r of this.values){if(!r.next||r.next>Date.now())continue;r.last=r.next;r.completed=false;if(r.repeat==="none")r.next=0;else{const date=new Date(r.next);do{date.setDate(date.getDate()+(r.repeat==="weekly"?7:1));}while(date.getTime()<=Date.now());r.next=date.getTime();}changed=true;const toast=this.id("reminder-toast"),title=document.createElement("strong"),done=document.createElement("button");title.textContent=r.title;done.textContent="Mark complete";done.onclick=()=>this.complete(r);toast.replaceChildren(title,document.createTextNode(" "),done);toast.hidden=false;try{if(window.Notification?.permission==="granted")new Notification("LYD Notes reminder",{body:r.title});}catch(_){}}
+ if(changed){this.save();this.render();}}
+ render(){const list=this.id("reminder-list");list.replaceChildren();for(const r of this.values){const row=document.createElement("div");row.className="reminder-row";const title=document.createElement("strong"),detail=document.createElement("p"),done=document.createElement("button"),remove=document.createElement("button");title.textContent=r.title;detail.textContent=(r.next?new Date(r.next).toLocaleString():"No upcoming occurrence")+" · "+r.repeat+(r.completed?" · Completed":"");done.textContent="Mark complete";done.disabled=r.completed;done.onclick=()=>this.complete(r);remove.textContent="Delete";remove.onclick=()=>{this.values=this.values.filter(x=>x!==r);this.save();this.render();};row.append(title,detail,done,document.createTextNode(" "),remove);list.append(row);}}
+};

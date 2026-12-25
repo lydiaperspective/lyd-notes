@@ -5,14 +5,16 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>LYD Notes</title>
   <link rel="stylesheet" href="/webui/style.css">
+  <script defer src="/webui/editor.js"></script>
+  <script defer src="/webui/canvas.js"></script>
+  <script defer src="/webui/reminders.js"></script>
   <script defer src="/webui/app.js"></script>
 </head>
 <body>
-  <header class="top"><a href="/webui" class="brand"><span class="mark">L</span> LYD Notes</a><span id="identity"></span><button id="logout" hidden>Sign out</button></header>
+  <header class="top"><a href="/webui" class="brand"><span class="mark">L</span> LYD Notes</a><span id="connection" role="status"></span><span id="identity"></span><button id="logout" hidden>Sign out</button></header>
   <main>
     <section id="auth" class="auth">
       <div class="auth-card">
-        <p class="eyebrow">YOUR PERSONAL WORKSPACE</p>
         <h1 id="auth-title">Connecting…</h1>
         <p id="auth-description">Checking the notes server.</p>
         <form id="auth-form" hidden>
@@ -27,56 +29,61 @@
     </section>
     <section id="workspace" class="workspace" hidden>
       <aside class="sidebar">
-        <div class="sidebar-top"><h2>Notes</h2><button id="new-note" class="primary">+ New</button></div>
+        <div class="sidebar-top"><h2>Notes</h2><button id="refresh" title="Refresh notes" aria-label="Refresh notes">↻</button></div>
+        <div class="new-actions"><button id="new-note" class="primary">+ Note</button><button id="new-canvas">+ Canvas</button></div>
         <input id="search" type="search" placeholder="Search notes" aria-label="Search notes">
-        <label><input type="checkbox" id="show-archive"> Archived notes</label>
-        <label>Tag <select id="tag-filter"><option value="">All tags</option></select></label>
-        <button id="refresh" class="subtle">Refresh from server</button>
-        <button id="export-backup">Export backup</button>
-        <button id="restore-backup">Restore backup</button>
-        <input id="backup-file" type="file" accept=".json,application/json" hidden>
-        <div id="note-list" class="list"></div>
+        <div class="filters"><button id="all-notes" aria-pressed="true">All notes</button><button id="archive-view" aria-pressed="false">Archive</button></div>
+        <label class="tag-filter">Tag <select id="tag-filter"><option value="">All tags</option></select></label>
+        <input type="checkbox" id="show-archive" hidden>
+        <div id="list-status" role="status"></div>
+        <div id="note-list" class="list" aria-label="Notes"></div>
+        <div class="sidebar-bottom"><button id="open-reminders">Reminders</button><button id="settings">Settings</button></div>
       </aside>
       <article class="editor">
-        <div id="empty" class="empty"><h2>Make room for your thoughts.</h2><p>Create a note or open one from your list.</p></div>
+        <div id="empty" class="empty"><div><span class="empty-mark">L</span><h2>Open a note</h2><p>Select a note or create something new.</p></div></div>
         <div id="document" hidden>
+          <div class="editor-top"><button id="back-list" title="Back to notes">← Notes</button><span id="save-state" role="status"></span><button id="lock-note">Lock note</button><button id="delete" class="danger">Delete</button><button id="save" class="primary">Save</button></div>
           <input id="title" class="note-title" placeholder="Untitled note" maxlength="250" aria-label="Note title">
-          <label>Tags (comma-separated)<input id="tags" maxlength="3300"></label>
-          <label><input id="pinned" type="checkbox"> Pin to top</label>
-          <label><input id="archived" type="checkbox"> Archive</label>
-          <button id="lock-note">Lock note</button>
-          <div class="toolbar" role="toolbar" aria-label="Markdown formatting">
+          <div class="metadata"><label class="tags-field">Tags<input id="tags" maxlength="3300" placeholder="Add tags, separated by commas"></label><label class="check"><input id="pinned" type="checkbox"> Pin</label><label class="check"><input id="archived" type="checkbox"> Archive</label></div>
+          <div id="toolbar" class="toolbar" role="toolbar" aria-label="Note formatting">
             <button data-format="bold" title="Bold (Ctrl+B)"><strong>B</strong></button>
             <button data-format="italic" title="Italic (Ctrl+I)"><em>I</em></button>
             <button data-format="strike" title="Strikethrough"><s>S</s></button>
-            <button data-format="heading" title="Heading">H1</button>
+            <select id="heading" aria-label="Paragraph style"><option value="">Paragraph</option><option value="h1">Heading 1</option><option value="h2">Heading 2</option><option value="h3">Heading 3</option><option value="h4">Heading 4</option><option value="h5">Heading 5</option><option value="h6">Heading 6</option></select>
             <button data-format="list" title="Bulleted list">• List</button>
             <button data-format="number" title="Numbered list">1.</button>
-            <button data-format="task" title="Checklist">☐</button>
+            <button data-format="task" title="Checklist">☐ Task</button>
             <button data-format="quote" title="Quote">❝</button>
-            <button data-format="code" title="Inline code">Inline code</button>
+            <button data-format="code" title="Inline code">Code</button>
             <button data-format="codeblock" title="Fenced code block">Code block</button>
-            <button data-format="link" title="Link">Link</button>
+            <button data-format="table" title="Insert table">Table</button>
             <button id="note-link">Link note</button>
             <button id="photo-upload">Photo</button>
             <input id="photo-file" type="file" accept="image/*" hidden>
-            <button id="preview-toggle">Preview</button>
+            <button id="preview-toggle">Markdown</button>
           </div>
-          <textarea id="body" placeholder="Start writing in Markdown…" maxlength="250000" aria-label="Note content"></textarea>
-          <div id="preview" class="preview" hidden></div>
-          <div class="editor-footer"><span id="save-state" role="status"></span><button id="save-copy" hidden>Save draft as copy</button><button id="reload-conflict" hidden>Reload server note</button><button id="delete" class="danger">Delete</button><button id="save" class="primary">Save &amp; sync</button></div>
+          <textarea id="body" placeholder="Start writing in Markdown…" maxlength="250000" aria-label="Note content (Markdown)" hidden></textarea>
+          <div id="rich-document" class="rich-document" role="group" aria-label="Rich text editor"></div>
+          <div id="canvas-editor" hidden>
+            <div class="canvas-toolbar"><select id="canvas-tool" aria-label="Drawing tool"><option value="pen">Pen</option><option value="line">Line</option><option value="rectangle">Rectangle</option><option value="ellipse">Ellipse</option><option value="pan">Pan</option></select><label>Color <input id="canvas-color" type="color" value="#202124"></label><label class="check"><input id="finger-draw" type="checkbox" checked> Finger drawing</label><button id="undo-stroke">Undo stroke</button><button id="reset-canvas">Reset view</button></div>
+            <canvas id="drawing" aria-label="Drawing canvas"></canvas>
+            <p class="muted">Draw with a pen or mouse; two fingers pan, zoom and rotate. Use the mouse wheel to zoom.</p>
+          </div>
+          <div class="editor-footer"><span id="word-count"></span><button id="save-copy" hidden>Save draft as copy</button><button id="reload-conflict" hidden>Reload server note</button></div>
         </div>
         <p id="workspace-message" role="alert"></p>
       </article>
     </section>
   </main>
-  <dialog id="password-dialog">
-    <form method="dialog">
-      <h2 id="password-title">Confirm your password</h2>
-      <label>Account password<input id="note-password" type="password" autocomplete="current-password" maxlength="256" required></label>
-      <button type="button" id="password-cancel">Cancel</button>
-      <button value="confirm" class="primary">Confirm</button>
-    </form>
-  </dialog>
+  <dialog id="password-dialog"><form method="dialog">
+    <h2 id="password-title">Confirm your password</h2>
+    <label>Account password<input id="note-password" type="password" autocomplete="current-password" maxlength="256" required></label>
+    <div class="dialog-actions"><button type="button" id="password-cancel">Cancel</button><button value="confirm" class="primary">Confirm</button></div>
+  </form></dialog>
+  <dialog id="settings-dialog"><h2>Settings</h2><p>Signed in to this notes server. Backups contain private note contents and photos; keep them safe.</p><div class="dialog-actions"><button id="export-backup">Export backup</button><button id="restore-backup">Restore backup</button><input id="backup-file" type="file" accept=".json,application/json" hidden></div><form method="dialog"><button>Close</button></form></dialog>
+  <dialog id="link-dialog"><h2>Link to a note</h2><input id="link-search" type="search" placeholder="Find a note"><div id="link-list" class="link-list"></div><form method="dialog"><button>Cancel</button></form></dialog>
+  <dialog id="actions-dialog"><h2 id="actions-title">Note actions</h2><div class="dialog-actions"><button id="action-pin">Pin</button><button id="action-archive">Archive</button><button id="action-delete" class="danger">Delete</button></div><form method="dialog"><button>Cancel</button></form></dialog>
+  <dialog id="reminder-dialog"><h2>Reminders</h2><p>These reminders run in this browser while LYD Notes is open. They are not synced to Android or suitable for critical alarms.</p><form id="reminder-form"><label>Reminder<input id="reminder-title" maxlength="150" required></label><label>First occurrence<input id="reminder-time" type="datetime-local" required></label><label>Repeat<select id="reminder-repeat"><option value="none">Once</option><option value="daily">Daily</option><option value="weekly">Weekly</option></select></label><div class="dialog-actions"><button class="primary" type="submit">Add reminder</button><button id="allow-notifications" type="button">Enable notifications</button></div></form><p id="reminder-message" role="status"></p><div id="reminder-list"></div><form method="dialog"><button>Close</button></form></dialog>
+  <div id="reminder-toast" role="alert" hidden></div>
 </body>
 </html>
