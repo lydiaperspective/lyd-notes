@@ -65,9 +65,28 @@
           <textarea id="body" placeholder="Start writing in Markdown…" maxlength="250000" aria-label="Note content (Markdown)" hidden></textarea>
           <div id="rich-document" class="rich-document" role="group" aria-label="Rich text editor"></div>
           <div id="canvas-editor" hidden>
-            <div class="canvas-toolbar"><select id="canvas-tool" aria-label="Drawing tool"><option value="pen">Pen</option><option value="line">Line</option><option value="rectangle">Rectangle</option><option value="ellipse">Ellipse</option><option value="pan">Pan</option></select><label>Color <input id="canvas-color" type="color" value="#202124"></label><label class="check"><input id="finger-draw" type="checkbox" checked> Finger drawing</label><button id="undo-stroke">Undo stroke</button><button id="reset-canvas">Reset view</button></div>
-            <canvas id="drawing" aria-label="Drawing canvas"></canvas>
-            <p class="muted">Draw with a pen or mouse; two fingers pan, zoom and rotate. Use the mouse wheel to zoom.</p>
+            <div class="canvas-titlebar"><button id="canvas-fullscreen" class="primary">⛶ Full screen</button><span id="canvas-state" role="status"></span><button id="canvas-save">Save drawing</button></div>
+            <div class="canvas-workspace" id="canvas-workspace">
+              <aside class="canvas-rail" id="canvas-rail" aria-label="Canvas tools">
+                <div class="canvas-rail-top"><button id="canvas-collapse" title="Collapse tools">Hide tools</button><button id="canvas-side" title="Move tools to the other side">⇆</button></div>
+                <label>Tool <select id="canvas-tool" aria-label="Drawing tool"><option value="pen">Pen</option><option value="marker">Marker</option><option value="line">Line</option><option value="rectangle">Rectangle</option><option value="ellipse">Ellipse</option><option value="eraser">Eraser</option><option value="pan">Pan</option></select></label>
+                <label>Ink <input id="canvas-color" type="color" value="#202124"></label>
+                <label>Width <input id="canvas-width" type="range" min=".5" max="80" step=".5" value="3"></label>
+                <label>Opacity <input id="canvas-opacity" type="range" min=".05" max="1" step=".05" value="1"></label>
+                <label class="check"><input id="canvas-pressure" type="checkbox" checked> Pen pressure</label>
+                <label class="check"><input id="finger-draw" type="checkbox" checked> Finger drawing</label>
+                <details><summary>Paper style</summary>
+                  <label>Pattern <select id="canvas-pattern"><option value="none">None</option><option value="lines">Lines</option><option value="dots">Dots</option><option value="grid">Grid</option></select></label>
+                  <label>Paper <input id="canvas-paper" type="color" value="#fdfdf9"></label>
+                  <label>Pattern color <input id="canvas-grid-color" type="color" value="#68766e"></label>
+                  <label>Spacing <input id="canvas-spacing" type="range" min="12" max="200" step="1" value="48"></label>
+                  <label>Pattern opacity <input id="canvas-grid-opacity" type="range" min="0" max="1" step=".05" value=".22"></label>
+                </details>
+                <button id="undo-stroke">Undo stroke</button><button id="redo-stroke">Redo stroke</button><button id="fit-canvas">Fit drawing</button><button id="reset-canvas">Reset view</button>
+              </aside>
+              <div class="canvas-area"><button id="canvas-expand-tools" hidden>☰ Tools</button><canvas id="drawing" aria-label="Drawing canvas"></canvas><output id="canvas-zoom">100%</output></div>
+            </div>
+            <p class="muted canvas-hint">Two fingers pan, zoom and rotate. Use the mouse wheel to zoom.</p>
           </div>
           <div class="editor-footer"><span id="word-count"></span><button id="save-copy" hidden>Save draft as copy</button><button id="reload-conflict" hidden>Reload server note</button></div>
         </div>

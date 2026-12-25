@@ -204,3 +204,32 @@ are not uploaded to the server automatically.
 - Reload the WebUI after updating the server. The browser regression test in
   `server/browser_test.py` exercises Android-to-browser list updates,
   editing/sync, Markdown shortcuts, links and canvas saving against a test API.
+
+## Canvas studio (v0.6.0)
+
+Open a canvas note and choose **Full screen** to hide the notes list,
+app bar and system bars. Swipe from an edge to reveal Android system bars,
+or use **Exit** in the tool rail or Android Back to return to the note.
+The left rail can be collapsed or moved to the right. Draw with the stylus
+(default) or enable finger drawing, use the pan tool or two fingers to
+navigate, and use Fit or Reset for the viewport.
+
+The studio adds pen, translucent marker, line, rectangle, ellipse and whole-stroke
+eraser tools, undo/redo, custom hex and HSV ink colors, pen width/opacity,
+optional stylus-pressure sensitivity and simple smoothing. Paper choices include
+blank, ruled, dot and grid patterns, adjustable spacing, color and opacity.
+Paper and stroke settings are serialized in the existing canvas JSON body;
+legacy canvases still render as before. Pressure values are optional and depend
+on hardware. The updated WebUI supports canvas fullscreen focus, a rearrangeable
+tool rail, pressure/width/opacity, undo/redo and the shared paper styles.
+The browser and Android continue to use explicit versioned canvas saves.
+
+New optional fields (stroke width, opacity, pressures and document paper)
+are compatible with the existing API's body format. Upgrade both clients
+before editing new styled drawings: older editors may omit the new fields
+when saving. The server validates the optional fields, without a database
+migration. Preview and editing use the same paper and pen styles in the new
+clients. Undo history and view transforms are editor-session-only; the drawing
+and paper settings are saved with the note. Eraser removes whole strokes, not
+partial pixels. Fullscreen layout and actual stylus pressure are dependent on
+the Android device.
