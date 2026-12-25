@@ -9,3 +9,10 @@
 .table-scroll { max-width: 100%; overflow-x: auto; }
 .table-scroll table { border-collapse: collapse; table-layout: fixed; }
 .table-scroll th, .table-scroll td { padding: 8px; border: 1px solid #8888; overflow-wrap: anywhere; }
+
+/* Fenced code is a single selectable block; never interpret its contents as HTML. */
+.code-card { margin: 12px 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--bg); }
+.code-card-toolbar { display: flex; align-items:center; justify-content:space-between; gap:10px; padding: 6px 12px; color: var(--muted); background: var(--active); font-size: 13px; }
+.code-card-toolbar button { padding: 5px 10px; }
+.preview .code-card pre { margin:0; padding: 14px; overflow-x:auto; white-space:pre; line-height:1.6; tab-size:2; }
+.preview .code-card code { background:transparent; padding:0; border-radius:0; font: 14px/1.6 ui-monospace,monospace; }
