@@ -121,6 +121,7 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
     var discard by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var logout by remember { mutableStateOf(false) }
+    var switchStorage by remember { mutableStateOf(false) }
     fun goBack() {
         if (model.busy || model.syncing) return
         if (model.dirty) discard = true else model.closeEditor()
@@ -165,7 +166,7 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
                 Screen.NOTES -> NotesList(model)
                 Screen.EDIT -> if (model.kind == "canvas") CanvasNoteEditor(model, onDelete = { deleting = true })
                     else Editor(model, onDelete = { deleting = true }, onPin = onPin)
-                Screen.SETTINGS -> NotesSettings(model, onLogout = { logout = true })
+                Screen.SETTINGS -> NotesSettings(model, onLogout = { logout = true }, onChangeStorage = { switchStorage = true })
             }
         }
     }
@@ -176,7 +177,12 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
         onDismiss = { discard = false }, onConfirm = { discard = false; model.closeEditor() })
     if (deleting) Confirm("Delete note?", "This permanently removes the note from your server.",
         onDismiss = { deleting = false }, onConfirm = { deleting = false; model.delete() })
-    if (logout) Confirm("Sign out?", "You can sign back in to access your notes on this server.",
+    if (switchStorage) Confirm("Change storage?",
+        "This disconnects the current storage without deleting its notes. To move notes to the new storage, export a backup before switching.",
+        { switchStorage = false }) { switchStorage=false;model.changeStorage() }
+    if (logout) Confirm(if(model.isLocal) "Disconnect folder?" else "Sign out?",
+        if(model.isLocal) "Your files stay in the selected folder. You can reconnect it whenever you want."
+        else "You can sign back in to access your notes on this server.",
         onDismiss = { logout = false }, onConfirm = { logout = false; model.signOut() })
 }
 
@@ -198,7 +204,14 @@ private fun AccountLayout(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 private fun Connection(model: NotesModel) {
+    val folderPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(model::selectLocalFolder) }
     AccountLayout {
+        Text("Choose note storage", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text("Local folder", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        Text("Store notes as Markdown files on this device. Choose a folder that Syncthing or Syncthingy can also access. No server or account required.")
+        Button(onClick = { folderPicker.launch(model.localFolder?.let(android.net.Uri::parse)) },
+            enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("Choose local notes folder") }
+        HorizontalDivider()
         Text("Connect to your server", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text("Enter the address of your self-hosted LYD Notes server.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedTextField(value = model.addressInput, onValueChange = { model.addressInput = it },
@@ -268,6 +281,8 @@ private fun NotesList(model: NotesModel) {
             Button(onClick = { model.open(null) }, enabled = !model.busy) { Text("+ Note") }
             TextButton(onClick = model::openCanvas, enabled = !model.busy) { Text("+ Canvas") }
         }
+        Text(if(model.isLocal) "Local folder · external sync" else "Server workspace",
+            style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = !archived, onClick = { archived = false }, label = { Text("Notes") })
             FilterChip(selected = archived, onClick = { archived = true }, label = { Text("Archive") })
@@ -292,6 +307,8 @@ private fun NotesList(model: NotesModel) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text((if (note.locked) "🔒 " else "") + (if (note.pinned) "📌 " else "") + note.title.ifBlank { "Untitled" },
                                 style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (note.localName?.contains("sync-conflict",ignoreCase=true)==true)
+                                Text("Syncthing conflict copy",color=MaterialTheme.colorScheme.tertiary)
                             if (note.locked) Text("Locked note")
                             else if (note.kind == "canvas") Text("Canvas drawing")
                             else if (note.body.isNotBlank()) Text(note.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -308,7 +325,7 @@ private fun NotesList(model: NotesModel) {
         AlertDialog(onDismissRequest = { menu = null }, title = { Text(note.title.ifBlank { "Untitled" }) },
             text = {
                 Column {
-                    TextButton(onClick = { menu = null; lockNote = note }) { Text(if (note.locked) "Remove lock" else "Lock note") }
+                    if (!model.isLocal) TextButton(onClick = { menu = null; lockNote = note }) { Text(if (note.locked) "Remove lock" else "Lock note") }
                     if (note.locked) TextButton(onClick = { menu = null; model.open(note) }) { Text("Unlock & open") }
                     if (!note.locked) {
                     TextButton(onClick = { menu = null; model.updateMetadata(note, pinned = !note.pinned) }) {
@@ -412,7 +429,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
     var reloadConflict by remember { mutableStateOf(false) }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { it?.let(model::addPhoto) }
     val photoIds = remember(model.body.text) {
-        Regex("!\\[[^]]*]\\(/api/photos/([a-f0-9-]{36})\\)").findAll(model.body.text)
+        PHOTO_REFERENCE.findAll(model.body.text)
             .map { it.groupValues[1] }.distinct().toList()
     }
     val bitmaps = remember(model.current?.id) { mutableStateMapOf<String, android.graphics.Bitmap>() }
@@ -429,7 +446,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
             label = { Text("Title") }, placeholder = { Text("Untitled note") }, singleLine = true,
             modifier = Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (model.syncMessage.isNotBlank()) model.syncMessage else if (model.dirty) "Unsaved changes" else if (model.current == null) "New draft" else "Synced",
+            Text(if (model.syncMessage.isNotBlank()) model.syncMessage else if (model.dirty) "Unsaved changes" else if (model.current == null) "New draft" else if(model.isLocal) "Saved to folder" else "Synced",
                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = { model.preview = !model.preview }, enabled = !model.busy) {
                 Text(if (model.preview) "Edit" else "Preview")
@@ -462,7 +479,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                 } }, update = { view ->
                     view.setTextColor(color)
                     val rendered = Html.fromHtml(document, Html.FROM_HTML_MODE_COMPACT, { source ->
-                        val bitmap = bitmaps[source.removePrefix("/api/photos/")]
+                        val bitmap = bitmaps[source.removePrefix("/api/photos/").removePrefix("photos/").removeSuffix(".jpg")]
                         bitmap?.let {
                             BitmapDrawable(view.resources, it).apply {
                                 val width = minOf(view.resources.displayMetrics.widthPixels - 96, it.width).coerceAtLeast(1)
@@ -472,8 +489,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                     }, null)
                     val styled = SpannableStringBuilder(rendered)
                     for (span in styled.getSpans(0, styled.length, URLSpan::class.java)) {
-                        val id = span.url.removePrefix("/note/")
-                        val linked = model.notes.find { span.url == "/note/${it.id}" && it.id == id }
+                        val linked = model.linkedNote(span.url)
                         val start = styled.getSpanStart(span); val end = styled.getSpanEnd(span)
                         styled.removeSpan(span)
                         if (linked != null) styled.setSpan(object : ClickableSpan() {
@@ -504,7 +520,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                 Text("Delete", color = MaterialTheme.colorScheme.error)
             }
             Spacer(Modifier.weight(1f))
-            Button(onClick = model::save, enabled = !model.busy && !model.syncing && !model.syncConflict) { Text("Save & sync") }
+            Button(onClick = model::save, enabled = !model.busy && !model.syncing && !model.syncConflict) { Text(if(model.isLocal) "Save to folder" else "Save & sync") }
         }
     }
     if (linkPicker) AlertDialog(onDismissRequest = { linkPicker = false }, title = { Text("Link to a note") },
@@ -513,7 +529,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                 items(model.notes.filter { it.id != model.current?.id }, key = { it.id }) { note ->
                     TextButton(onClick = {
                         val label = note.title.ifBlank { "Untitled" }.replace(Regex("[\\[\\]\\r\\n]"), " ")
-                        model.insertMarkdown("[$label](/note/${note.id})"); linkPicker = false
+                        model.insertMarkdown("[$label](${model.noteLink(note)})"); linkPicker = false
                     }) { Text(note.title.ifBlank { "Untitled" }) }
                 }
             }
@@ -530,7 +546,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
 }
 
 @Composable
-private fun NotesSettings(model: NotesModel, onLogout: () -> Unit) {
+private fun NotesSettings(model: NotesModel, onLogout: () -> Unit, onChangeStorage: () -> Unit) {
     val context = LocalContext.current
     var backupPassword by remember { mutableStateOf<String?>(null) }
     var confirmBackup by remember { mutableStateOf(false) }
@@ -574,16 +590,23 @@ private fun NotesSettings(model: NotesModel, onLogout: () -> Unit) {
         ReminderPanel()
         HorizontalDivider()
         Text("Backup & restore", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("Export all server notes, including archived notes. Backups contain private note text. Restore adds missing notes and never overwrites existing notes.")
+        Text("Export all notes, including archived notes. Backups contain private note text. Restore adds missing notes and never overwrites existing notes.")
         OutlinedButton(onClick = {
             if (model.notes.any { it.locked }) confirmBackup = true else export.launch("lyd-notes-backup.json")
         }, enabled = !model.busy) { Text("Export backup") }
         OutlinedButton(onClick = { restore.launch(arrayOf("application/json", "text/plain")) }, enabled = !model.busy) { Text("Restore backup") }
         HorizontalDivider()
-        Text("Account", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(model.user?.username.orEmpty(), style = MaterialTheme.typography.titleMedium)
-        Text(model.address, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedButton(onClick = onLogout, enabled = !model.busy) { Text("Sign out") }
+        Text(if (model.isLocal) "Local folder" else "Account", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        if (model.isLocal) {
+            Text(model.localFolder?.let { android.net.Uri.parse(it).lastPathSegment }.orEmpty())
+            Text("Files are saved directly as plaintext Markdown. Your folder sync app handles transfer. A fresh backup can be restored in server mode to switch storage; protected notes require server mode.")
+        } else {
+            Text(model.user?.username.orEmpty(), style = MaterialTheme.typography.titleMedium)
+            Text(model.address, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("To move your notes to a local folder, export a backup, change storage, and restore the backup.")
+        }
+        OutlinedButton(onClick = onChangeStorage, enabled = !model.busy) { Text("Change storage") }
+        if (!model.isLocal) OutlinedButton(onClick = onLogout, enabled = !model.busy) { Text("Sign out") }
     }
     if (confirmBackup) PasswordDialog("Export locked notes?", "The resulting JSON includes private notes in plaintext. Store it securely.",
         { confirmBackup = false }) { password ->

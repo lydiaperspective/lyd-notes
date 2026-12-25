@@ -10,7 +10,7 @@ import java.net.URI
 data class ServerStatus(val setupRequired: Boolean, val registrationEnabled: Boolean, val liveSync: Boolean = false)
 data class User(val username: String, val role: String)
 data class Note(val id: String, val title: String, val body: String, val version: Int, val updatedAt: Long,
-    val archived: Boolean = false, val pinned: Boolean = false, val tags: List<String> = emptyList(), val kind: String = "text", val locked: Boolean = false)
+    val archived: Boolean = false, val pinned: Boolean = false, val tags: List<String> = emptyList(), val kind: String = "text", val locked: Boolean = false, val localName: String? = null)
 data class Session(val user: User, val token: String)
 
 class ApiException(val status: Int, message: String) : Exception(message)
@@ -27,7 +27,23 @@ fun normalizeAddress(input: String): String {
     return URI(uri.scheme, null, uri.host, uri.port, null, null, null).toString()
 }
 
-class Api(private val address: String, private val token: String? = null) {
+interface NotesSource {
+    suspend fun notes(): List<Note>
+    suspend fun getNote(id: String): Note
+    suspend fun save(existing: Note?, title: String, body: String, kind: String = existing?.kind ?: "text"): Note
+    suspend fun updateMetadata(note: Note, archived: Boolean = note.archived, pinned: Boolean = note.pinned, tags: List<String> = note.tags): Note
+    suspend fun uploadPhoto(encoded: String): String
+    suspend fun photo(id: String): android.graphics.Bitmap
+    suspend fun delete(note: Note)
+    suspend fun exportBackup(password: String? = null): JSONObject
+    suspend fun restoreBackup(data: JSONObject): JSONObject
+    suspend fun lock(note: Note, locked: Boolean, password: String): Note = throw ApiException(400, "Note locks require server storage.")
+    suspend fun unlock(noteId: String, password: String?, deviceKey: String?): Note = throw ApiException(400, "Note locks require server storage.")
+    suspend fun relock(noteId: String) {}
+    suspend fun logout() {}
+}
+
+class Api(private val address: String, private val token: String? = null) : NotesSource {
     private suspend fun request(path: String, method: String = "GET", data: JSONObject? = null): JSONObject =
         withContext(Dispatchers.IO) {
             val connection = (URI(address + "/api" + path).toURL().openConnection() as HttpURLConnection)
@@ -69,24 +85,24 @@ class Api(private val address: String, private val token: String? = null) {
         return Session(user(json.getJSONObject("user")), json.getString("token"))
     }
     suspend fun me(): User = user(request("/me").getJSONObject("user"))
-    suspend fun notes(): List<Note> {
+    override suspend fun notes(): List<Note> {
         val array = request("/notes").getJSONArray("notes")
         return List(array.length()) { note(array.getJSONObject(it)) }
     }
-    suspend fun getNote(id: String): Note = note(request("/notes/$id"))
-    suspend fun save(existing: Note?, title: String, body: String, kind: String = existing?.kind ?: "text"): Note {
+    override suspend fun getNote(id: String): Note = note(request("/notes/$id"))
+    override suspend fun save(existing: Note?, title: String, body: String, kind: String): Note {
         val data = JSONObject().put("title", title).put("body", body).put("version", existing?.version ?: 0).put("kind",kind)
         if (existing != null && existing.kind == "text") data.put("base_title",existing.title).put("base_body",existing.body)
         return note(request(if (existing == null) "/notes" else "/notes/${existing.id}",
             if (existing == null) "POST" else "PUT", data))
     }
-    suspend fun updateMetadata(note: Note, archived: Boolean = note.archived, pinned: Boolean = note.pinned, tags: List<String> = note.tags): Note {
+    override suspend fun updateMetadata(note: Note, archived: Boolean, pinned: Boolean, tags: List<String>): Note {
         val data = JSONObject().put("title", note.title).put("body", note.body).put("version", note.version)
             .put("archived", archived).put("pinned", pinned).put("tags", JSONArray(tags))
         return note(request("/notes/${note.id}", "PUT", data))
     }
-    suspend fun uploadPhoto(encoded: String): String = request("/photos", "POST", JSONObject().put("data", encoded)).getString("id")
-    suspend fun photo(id: String): android.graphics.Bitmap = withContext(Dispatchers.IO) {
+    override suspend fun uploadPhoto(encoded: String): String = request("/photos", "POST", JSONObject().put("data", encoded)).getString("id")
+    override suspend fun photo(id: String): android.graphics.Bitmap = withContext(Dispatchers.IO) {
         require(id.matches(Regex("[a-f0-9-]{36}")))
         val connection = URI("$address/api/photos/$id").toURL().openConnection() as HttpURLConnection
         try {
@@ -98,22 +114,22 @@ class Api(private val address: String, private val token: String? = null) {
                 ?: error("Unable to decode photo.")
         } finally { connection.disconnect() }
     }
-    suspend fun lock(note: Note, locked: Boolean, password: String): Note = note(request("/notes/${note.id}/lock", "POST",
+    override suspend fun lock(note: Note, locked: Boolean, password: String): Note = note(request("/notes/${note.id}/lock", "POST",
         JSONObject().put("version", note.version).put("locked", locked).put("password", password)))
-    suspend fun unlock(noteId: String, password: String?, deviceKey: String?): Note {
+    override suspend fun unlock(noteId: String, password: String?, deviceKey: String?): Note {
         val data = JSONObject()
         password?.let { data.put("password", it) }
         deviceKey?.let { data.put("device_key", it) }
         return note(request("/notes/$noteId/unlock","POST",data))
     }
-    suspend fun relock(noteId: String) { request("/notes/$noteId/relock", "POST", JSONObject()) }
-    suspend fun exportBackup(password: String? = null): JSONObject = if (password == null) request("/backup")
+    override suspend fun relock(noteId: String) { request("/notes/$noteId/relock", "POST", JSONObject()) }
+    override suspend fun exportBackup(password: String?): JSONObject = if (password == null) request("/backup")
         else request("/backup/export", "POST", JSONObject().put("password",password))
-    suspend fun restoreBackup(data: JSONObject): JSONObject = request("/backup", "POST", data)
-    suspend fun delete(note: Note) {
+    override suspend fun restoreBackup(data: JSONObject): JSONObject = request("/backup", "POST", data)
+    override suspend fun delete(note: Note) {
         request("/notes/${note.id}", "DELETE", JSONObject().put("version", note.version))
     }
-    suspend fun logout() { request("/auth/logout", "POST", JSONObject()) }
+    override suspend fun logout() { request("/auth/logout", "POST", JSONObject()) }
 
     private fun user(json: JSONObject) = User(json.getString("username"), json.getString("role"))
     private fun note(json: JSONObject) = Note(json.getString("id"),json.getString("title"),json.getString("body"),

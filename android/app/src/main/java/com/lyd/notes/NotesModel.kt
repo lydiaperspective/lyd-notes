@@ -2,6 +2,7 @@ package com.lyd.notes
 
 import android.app.Application
 import android.net.Uri
+import android.content.Intent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -38,6 +39,9 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     private var pendingShortcut: NoteShortcut? = null
     var screen by mutableStateOf(Screen.CONNECT)
         private set
+    var localFolder by mutableStateOf(store.localFolder)
+        private set
+    val isLocal get() = localFolder != null
     var addressInput by mutableStateOf(store.address)
     var address by mutableStateOf(store.address)
         private set
@@ -72,18 +76,40 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     var preview by mutableStateOf(false)
     val dirty get() = title != current?.title.orEmpty() || body.text != current?.body.orEmpty()
     private var token: String? = store.token()
-    private fun api() = Api(address, token)
+    private fun api(): NotesSource = localFolder?.let { LocalNotesSource(SafFolderAccess(context,Uri.parse(it))) }
+        ?: Api(address,token)
 
     init {
         QuickNote.restore(context)
         NoteWidgetProvider.renderAll(context)
-        if (address.isNotBlank()) connect()
+        if (isLocal) openLocal() else if (address.isNotBlank()) connect()
         viewModelScope.launch {
+            var lastFolderRefresh=0L
+            var lastFullFolderScan=0L
+            var folderRevision: List<FolderEntry>?=null
+            var scannedFolder: String?=null
             while (isActive) {
                 delay(700)
                 if (foreground && screen == Screen.EDIT) persistDraft()
                 if (foreground && screen == Screen.EDIT && status?.liveSync == true && !busy && !syncing &&
-                    !syncConflict && kind == "text" && current?.locked != true && token != null) syncText()
+                    !syncConflict && kind == "text" && current?.locked != true && (isLocal || token != null)) syncText()
+                if (foreground && isLocal && screen==Screen.NOTES && !busy && !syncing &&
+                    android.os.SystemClock.elapsedRealtime()-lastFolderRefresh>2500L) {
+                    lastFolderRefresh=android.os.SystemClock.elapsedRealtime()
+                    val selectedFolder=localFolder
+                    try {
+                        val local=api() as LocalNotesSource
+                        val revision=local.revision()
+                        if (revision!=folderRevision || scannedFolder!=selectedFolder || lastFolderRefresh-lastFullFolderScan>15000L) {
+                            val fresh=local.notes()
+                            if (screen==Screen.NOTES && !busy && localFolder==selectedFolder) {
+                                if (notes!=fresh) { notes=fresh;widgetStore.sync(fresh) }
+                                folderRevision=revision;scannedFolder=selectedFolder;lastFullFolderScan=lastFolderRefresh
+                            }
+                        }
+                    } catch(e: CancellationException) { throw e }
+                    catch(e: Exception) { if (screen==Screen.NOTES) error=e.message ?: "Folder unavailable. Select it again." }
+                }
             }
         }
     }
@@ -91,7 +117,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         foreground = value
         if (!value) persistDraft()
     }
-    private fun draftScope() = token?.let { "draft:$address:$it" }
+    private fun draftScope() = store.storageScope()?.let { "draft:$it" }
     private fun clearDraft() { lastDraft = null; drafts.edit().remove("value").apply() }
     private fun persistDraft() {
         if (screen != Screen.EDIT || current?.locked == true) return
@@ -125,7 +151,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         val editing = dirty
         if (!editing && base == null) return
         syncing = editing
-        if (editing) syncMessage = "Syncing…"
+        if (editing) syncMessage = if(isLocal) "Saving to folder…" else "Syncing…"
         try {
             val saved = if (editing) api().save(base,sentTitle,sentBody) else api().getNote(requireNotNull(base).id)
             if (!editing && (screen != Screen.EDIT || current?.id != base?.id || current?.version != base?.version || busy)) return
@@ -145,7 +171,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
                 if (body.text != rebasedBody) {
                     body = TextFieldValue(rebasedBody, remapSelection(body.text,rebasedBody,body.selection))
                 }
-                syncMessage = if (dirty) "Pending changes" else "Live · synced"
+                syncMessage = if (dirty) "Pending changes" else if(isLocal) "Saved to folder" else "Live · synced"
             }
         } catch (e: CancellationException) { throw e }
         catch (e: ApiException) {
@@ -161,8 +187,8 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
             if (e.status in listOf(409,423,404,401)) {
                 syncConflict = true
                 syncMessage = e.message ?: "Sync stopped. Your draft has been kept."
-            } else syncMessage = "Sync unavailable · draft kept in editor"
-        } catch (_: Exception) { syncMessage = "Offline · draft kept in editor" }
+            } else syncMessage = if(isLocal) "Folder unavailable · draft kept in editor" else "Sync unavailable · draft kept in editor"
+        } catch (_: Exception) { syncMessage = if(isLocal) "Folder save unavailable · draft kept in editor" else "Offline · draft kept in editor" }
         finally { syncing = false; persistDraft(); processShortcut() }
     }
     fun saveConflictCopy() = task {
@@ -203,7 +229,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         if (!discard) pendingShortcut = null else processShortcut(force = true)
     }
     private fun processShortcut(force: Boolean = false) {
-        if (busy || syncing || user == null || token == null) return
+        if (busy || syncing || user == null || (!isLocal && token == null)) return
         val shortcut = pendingShortcut ?: return
         if (screen == Screen.EDIT && dirty && !force) {
             shortcutConfirmation = true
@@ -255,17 +281,42 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun enterLocal() {
+        // Read the folder first: don't show a blank workspace if permission was revoked.
+        val fresh=api().notes()
+        status=ServerStatus(false,false,true)
+        user=User("Local folder","local");notes=fresh;screen=Screen.NOTES
+        QuickNote.restore(context);widgetStore.sync(fresh);NoteWidgetProvider.renderAll(context)
+        recoverDraft()
+    }
+    private fun openLocal() = task {
+        enterLocal()
+    }
+    fun selectLocalFolder(uri: Uri) = task {
+        val flags=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val previous = localFolder
+        context.contentResolver.takePersistableUriPermission(uri,flags)
+        try { LocalNotesSource(SafFolderAccess(context,uri)).notes() }
+        catch(e: Exception) {
+            if (previous != uri.toString()) runCatching { context.contentResolver.releasePersistableUriPermission(uri,flags) }
+            throw e
+        }
+        if (previous != uri.toString()) { clearSession(); releaseFolder() }
+        localFolder=uri.toString();store.localFolder=localFolder
+        enterLocal()
+    }
     fun connect() = task {
         val target = normalizeAddress(addressInput)
         val result = Api(target).status()
-        if (target != address) {
+        if (target != address || isLocal) {
             clearSession()
+            releaseFolder()
         }
         address = target; addressInput = target; status = result; store.address = target
         authMode = if (result.setupRequired) "setup" else "login"
         if (token != null && !result.setupRequired) {
             try {
-                val profile = api().me()
+                val profile = Api(address,token).me()
                 enter(profile)
                 return@task
             } catch (e: ApiException) {
@@ -306,12 +357,28 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         authMode = if (authMode == "login") "register" else "login"
         error = ""
     }
+    private fun releaseFolder() {
+        localFolder?.let { value ->
+            runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(value),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+        }
+        localFolder=null;store.localFolder=null
+    }
     fun changeServer() {
-        if (busy) return
+        if (busy || syncing) return
         clearSession()
+        releaseFolder()
         store.disconnect(); user = null; notes = emptyList()
         pendingShortcut = null; shortcutConfirmation = false
         address = ""; addressInput = ""; status = null; error = ""; screen = Screen.CONNECT
+    }
+    fun changeStorage() = task {
+        if (!isLocal && token!=null) {
+            try { api().logout() } catch(e: CancellationException) { throw e } catch (_: Exception) { }
+        }
+        clearSession();releaseFolder();store.disconnect()
+        user=null;notes=emptyList();current=null;unlockTarget=null;title="";body=TextFieldValue("")
+        pendingShortcut=null;shortcutConfirmation=false;address="";addressInput="";status=null;screen=Screen.CONNECT
     }
     fun refresh() = task {
         notes = api().notes()
@@ -332,10 +399,15 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     fun addPhoto(uri: Uri) = task {
         val encoded = withContext(Dispatchers.IO) { encodePhoto(context, uri) }
         val id = api().uploadPhoto(encoded)
-        insertMarkdown("\n![Photo](/api/photos/$id)\n")
+        val destination=if(isLocal) "photos/$id.jpg" else "/api/photos/$id"
+        insertMarkdown("\n![Photo]($destination)\n")
         notice = "Photo attached. Save the note to keep its link."
     }
     suspend fun photo(id: String) = api().photo(id)
+    fun noteLink(note: Note): String = if(isLocal) note.localName?.let(::encodedLocalLink) ?: "/note/${note.id}" else "/note/${note.id}"
+    fun linkedNote(destination: String): Note? = notes.find {
+        destination=="/note/${it.id}" || (isLocal && decodedLocalLink(destination)==it.localName)
+    }
     fun exportBackup(uri: Uri, password: String? = null) = task {
         val json = api().exportBackup(password).toString()
         withContext(Dispatchers.IO) {
@@ -424,6 +496,12 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         closeEditorInternal()
     }
     fun signOut() = task {
+        if (isLocal) {
+            clearSession();releaseFolder();store.disconnect()
+            user=null;notes=emptyList();current=null;title="";body=TextFieldValue("");status=null
+            pendingShortcut=null;shortcutConfirmation=false;address="";addressInput="";screen=Screen.CONNECT
+            return@task
+        }
         var revoked = true
         if (token != null) {
             try { api().logout() }

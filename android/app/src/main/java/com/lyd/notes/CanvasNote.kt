@@ -168,7 +168,7 @@ internal fun CanvasNoteEditor(model: NotesModel, onDelete: () -> Unit) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (model.current != null) TextButton(onClick = onDelete, enabled = !model.busy) { Text("Delete") }
             Spacer(Modifier.weight(1f))
-            Button(onClick = model::save, enabled = !model.busy) { Text("Save & sync") }
+            Button(onClick = model::save, enabled = !model.busy) { Text(if(model.isLocal) "Save to folder" else "Save & sync") }
         }
     }
 }

@@ -16,8 +16,8 @@ android {
         applicationId = "com.lyd.notes"
         minSdk = 26
         targetSdk = 35
-        versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toInt() ?: 2000
-        versionName = providers.gradleProperty("releaseVersionName").orNull ?: "0.2.0"
+        versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toInt() ?: 3000
+        versionName = providers.gradleProperty("releaseVersionName").orNull ?: "0.3.0"
     }
     signingConfigs {
         if (signingReady) create("release") {
@@ -58,5 +58,6 @@ dependencies {
     implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.24.0")
     implementation("org.commonmark:commonmark-ext-gfm-tables:0.24.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

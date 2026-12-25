@@ -84,7 +84,7 @@ internal data class PendingCheck(
 internal class WidgetStore(private val context: Context) {
     private val session = SessionStore(context)
     private val prefs = context.getSharedPreferences("note_widgets", Context.MODE_PRIVATE)
-    fun scope(): String? = session.token()?.let { "widget:${session.address}:$it" }
+    fun scope(): String? = session.storageScope()?.let { "widget:$it" }
     fun scopeSignature(): String? = scope()?.let(::sha256)
     private fun write(key: String, value: JSONObject, expectedScope: String): Boolean = runCatching {
         if (scope() != expectedScope) return@runCatching false
@@ -173,7 +173,7 @@ internal class WidgetStore(private val context: Context) {
             val existing = snapshot(id) ?: continue
             val updated = indexed[existing.id]?.let { WidgetSnapshot.from(it) }
                 ?: WidgetSnapshot(existing.id, "", "", missing = true)
-            if (updated.missing || updated.version >= existing.version) assign(id, updated, scope)
+            if (updated.missing || session.localFolder != null || updated.version >= existing.version) assign(id, updated, scope)
             NoteWidgetProvider.render(context, id)
         }
     }
@@ -181,7 +181,7 @@ internal class WidgetStore(private val context: Context) {
         val scope = scope() ?: return
         for (id in NoteWidgetProvider.ids(context)) {
             val existing = snapshot(id)
-            if (existing?.id == note.id && note.version >= existing.version) {
+            if (existing?.id == note.id && (session.localFolder != null || note.version >= existing.version)) {
                 assign(id, WidgetSnapshot.from(note), scope)
                 NoteWidgetProvider.render(context, id)
             }
@@ -229,7 +229,7 @@ class NoteWidgetProvider : AppWidgetProvider() {
             val content: CharSequence = when {
                 valid -> Html.fromHtml(markdownHtml(snapshot!!.excerpt), Html.FROM_HTML_MODE_COMPACT).toString().trim().ifBlank { "Empty note" }
                 snapshot?.missing == true -> "This note was deleted. Reconfigure the widget to select another note."
-                SessionStore(context).token() == null -> "Sign in to LYD Notes to select a note."
+                SessionStore(context).storageScope() == null -> "Sign in to LYD Notes to select a note."
                 else -> "Reconfigure this widget to select a note."
             }
             val views = RemoteViews(context.packageName, R.layout.note_widget).apply {
@@ -257,7 +257,7 @@ class NoteWidgetProvider : AppWidgetProvider() {
                     data = Uri.parse("lyd-notes://widget/$id")
                     putExtra(EXTRA_NOTE_ID, snapshot!!.id)
                     flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                } else if (SessionStore(context).token() != null) Intent(context, NoteWidgetConfigureActivity::class.java).apply {
+                } else if (SessionStore(context).storageScope() != null) Intent(context, NoteWidgetConfigureActivity::class.java).apply {
                     action = AppWidgetManager.ACTION_APPWIDGET_CONFIGURE
                     putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
                     data = Uri.parse("lyd-notes://configure/$id")
@@ -317,8 +317,7 @@ class NoteWidgetConfigureActivity : ComponentActivity() {
         val session = SessionStore(this)
         val store = WidgetStore(this)
         val scope = store.scope()
-        val token = session.token()
-        val address = session.address
+        val connected = session.storageScope() != null
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 var notes by remember { mutableStateOf<List<Note>>(emptyList()) }
@@ -329,8 +328,8 @@ class NoteWidgetConfigureActivity : ComponentActivity() {
                 LaunchedEffect(attempt) {
                     loading = true; error = ""
                     try {
-                        if (scope == null || token == null || store.scope() != scope) error = "Sign in to LYD Notes before selecting a note."
-                        else notes = Api(address, token).notes()
+                        if (scope == null || !connected || store.scope() != scope) error = "Set up LYD Notes before selecting a note."
+                        else notes = sourceFor(this@NoteWidgetConfigureActivity)?.notes() ?: emptyList()
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { error = e.message ?: "Could not load notes." }
                     finally { loading = false }
@@ -343,7 +342,7 @@ class NoteWidgetConfigureActivity : ComponentActivity() {
                         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                         else if (error.isNotBlank()) {
                             Text(error, color = MaterialTheme.colorScheme.error)
-                            if (token != null) Button(onClick = { attempt++ }) { Text("Retry") }
+                            if (connected) Button(onClick = { attempt++ }) { Text("Retry") }
                             else Button(onClick = { startActivity(Intent(this@NoteWidgetConfigureActivity, MainActivity::class.java)); finish() }) {
                                 Text("Open LYD Notes")
                             }
