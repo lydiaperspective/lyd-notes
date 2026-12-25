@@ -144,7 +144,8 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
     BackHandler(enabled = model.screen == Screen.SETTINGS) { model.closeSettings() }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 700.dp
+        val windowWidth = maxWidth
+        val wide = windowWidth >= 700.dp
         val workspace = model.screen == Screen.NOTES || model.screen == Screen.EDIT
         val split = wide && workspace && !(focusMode && model.screen == Screen.EDIT)
         Scaffold(containerColor = MaterialTheme.colorScheme.background,
@@ -184,7 +185,7 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
                 if (workspace) {
                     Row(Modifier.fillMaxSize()) {
                         if (split || model.screen == Screen.NOTES) {
-                            Surface(modifier = if (split) Modifier.width((maxWidth * .34f).coerceIn(260.dp, 340.dp)).fillMaxHeight()
+                            Surface(modifier = if (split) Modifier.width((windowWidth * .34f).coerceIn(260.dp, 340.dp)).fillMaxHeight()
                                 else Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
                                 NotesList(model, onOpen = { note ->
                                     if (note?.id == null || model.screen != Screen.EDIT || model.current?.id != note.id)
