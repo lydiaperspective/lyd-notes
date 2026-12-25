@@ -158,6 +158,25 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertEqual(changed["kind"],"canvas")
 
+    def test_canvas_paper_and_pressure_round_trip(self):
+        token = self.auth("setup", "admin")[1]["token"]
+        paper = {"color": -14669531, "pattern": "grid", "spacing": 64,
+                 "patternColor": -1, "patternOpacity": 0.25}
+        stroke = {"tool": "pen", "color": -1, "points": [[1, 2], [3, 4]],
+                  "width": 6.5, "opacity": 0.35, "pressures": [0.4, 1.2]}
+        body = json.dumps({"strokes": [stroke], "paper": paper})
+        status, note, _ = self.req("/api/notes", "POST", {"title": "Styled canvas", "body": body, "kind": "canvas"}, token=token)
+        self.assertEqual(status, 201)
+        path = "/api/notes/" + note["id"]
+        self.assertEqual(json.loads(self.req(path, token=token)[1]["body"]), json.loads(body))
+        for bad in ({"width": 81}, {"opacity": 0}, {"pressures": [1]}, {"pressures": [0.5, 3]}):
+            damaged = json.dumps({"strokes": [{**stroke, **bad}], "paper": paper})
+            self.assertEqual(self.req(path, "PUT", {"title": note["title"], "body": damaged, "version": 1}, token=token)[0], 400)
+        for bad in ({"pattern": "other"}, {"spacing": 1}, {"patternOpacity": 2}):
+            damaged = json.dumps({"strokes": [stroke], "paper": {**paper, **bad}})
+            self.assertEqual(self.req(path, "PUT", {"title": note["title"], "body": damaged, "version": 1}, token=token)[0], 400)
+        self.assertEqual(self.req(path, token=token)[1]["body"], body)
+
     def test_lock_isolation_unlock_and_backup(self):
         first = self.auth("setup","admin")[1]["token"]
         second = self.auth("login","admin")[1]["token"]

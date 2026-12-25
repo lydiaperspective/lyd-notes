@@ -178,15 +178,32 @@ def validate_canvas(body, kind):
     try:
         value = json.loads(body)
         strokes = value["strokes"]
+        def number_between(v, minimum, maximum):
+            return type(v) in (int, float) and math.isfinite(v) and minimum <= v <= maximum
+        def argb(v):
+            return type(v) is int and -2147483648 <= v <= 2147483647
+        if "paper" in value:
+            paper = value["paper"]
+            check(isinstance(paper, dict) and paper.get("pattern", "none") in ("none", "lines", "dots", "grid")
+                  and argb(paper.get("color", -131591))
+                  and argb(paper.get("patternColor", -9931154))
+                  and number_between(paper.get("spacing", 48), 12, 200)
+                  and number_between(paper.get("patternOpacity", .22), 0, 1), 400, "Invalid canvas paper.")
         check(isinstance(strokes, list) and len(strokes) <= 5000, 400, "Invalid canvas.")
         for stroke in strokes:
             check(isinstance(stroke, dict) and stroke.get("tool") in ("pen", "line", "rectangle", "ellipse")
                   and type(stroke.get("color")) is int and -2147483648 <= stroke["color"] <= 2147483647,
                   400, "Invalid canvas stroke.")
+            check(number_between(stroke.get("width", 3), .5, 80)
+                  and number_between(stroke.get("opacity", 1), .05, 1), 400, "Invalid canvas brush.")
             points = stroke.get("points")
             check(isinstance(points, list) and 1 <= len(points) <= 4000 and all(
                 isinstance(point, list) and len(point) == 2 and all(type(v) in (int, float) and
                 math.isfinite(v) and abs(v) <= 1_000_000 for v in point) for point in points), 400, "Invalid canvas points.")
+            if "pressures" in stroke:
+                pressures = stroke["pressures"]
+                check(isinstance(pressures, list) and len(pressures) == len(points)
+                      and all(number_between(v, .1, 2) for v in pressures), 400, "Invalid canvas pressure.")
     except (ValueError, TypeError, KeyError, OverflowError):
         raise ApiError(400, "Invalid canvas.")
 
