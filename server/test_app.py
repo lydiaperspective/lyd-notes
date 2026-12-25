@@ -1,3 +1,4 @@
+import base64
 import json
 import tempfile
 import threading
@@ -108,6 +109,106 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(self.req(path)[0], 200)
         self.assertEqual(self.req("/api/auth/logout", "POST", {}, cookie=cookie, client="web")[0], 200)
         self.assertEqual(self.req("/api/me", cookie=cookie)[0], 401)
+
+    def test_organization_backup_and_photos(self):
+        status, result, _ = self.req("/api/auth/setup", "POST", {"username": "admin", "password": "eight123"})
+        self.assertEqual(status, 201)
+        token = result["token"]
+        second = self.auth("register", "other")[1]["token"]
+        # JPEG marker validation and account isolation.
+        photo = base64.b64encode(b"\xff\xd8\xfftest\xff\xd9").decode()
+        status, result, _ = self.req("/api/photos", "POST", {"data": photo}, token=token)
+        self.assertEqual(status, 201)
+        image_path = "/api/photos/" + result["id"]
+        self.assertEqual(self.req(image_path, token=token)[1], base64.b64decode(photo))
+        self.assertEqual(self.req(image_path, token=second)[0], 404)
+        self.assertEqual(self.req("/api/photos", "POST", {"data":"bad"}, token=token)[0], 400)
+        data = {"title": "Journal", "body": "![Photo](" + image_path + ")", "tags": [" Home ", "Home"],
+                "archived": True, "pinned": True}
+        status, note, _ = self.req("/api/notes", "POST", data, token=token)
+        self.assertEqual(status, 201)
+        self.assertEqual(note["tags"], ["Home"])
+        self.assertTrue(note["archived"] and note["pinned"])
+        path = "/api/notes/" + note["id"]
+        status, changed, _ = self.req(path, "PUT", {"title":"New","body":note["body"],"version":1}, token=token)
+        self.assertEqual(status, 200)
+        self.assertEqual(changed["tags"], ["Home"])  # Older clients preserve metadata.
+        self.assertTrue(changed["archived"] and changed["pinned"])
+        backup = self.req("/api/backup", token=token)[1]
+        self.assertEqual(len(backup["photos"]), 1)
+        self.assertEqual(self.req("/api/backup", token=second)[1]["notes"], [])
+        self.assertEqual(self.req("/api/backup", "POST", backup, token=second)[0], 409)
+        self.assertEqual(self.req("/api/backup", "POST", backup, token=token)[1], {"imported":0,"skipped":1})
+        self.assertEqual(self.req(path,"DELETE",{"version":2},token=token)[0],200)
+        self.assertEqual(self.req("/api/backup", "POST", backup, token=token)[1], {"imported":1,"skipped":0})
+        note = self.req("/api/notes", token=token)[1]["notes"][0]
+        self.assertEqual(note["id"], changed["id"])
+        self.assertEqual(note["tags"], ["Home"])
+
+    def test_canvas_validation(self):
+        token = self.auth("setup", "admin")[1]["token"]
+        drawing = json.dumps({"strokes":[{"tool":"line","color":-1,"points":[[0,0],[10,10]]}]})
+        status, note, _ = self.req("/api/notes","POST",{"title":"Drawing","body":drawing,"kind":"canvas"},token=token)
+        self.assertEqual(status,201)
+        self.assertEqual(note["kind"],"canvas")
+        path = "/api/notes/" + note["id"]
+        self.assertEqual(self.req(path,"PUT",{"title":"Changed","body":"invalid","version":1},token=token)[0],400)
+        self.assertEqual(self.req(path,"PUT",{"title":"Changed","body":drawing,"kind":"text","version":1},token=token)[0],400)
+        status, changed, _ = self.req(path,"PUT",{"title":"Changed","body":drawing,"version":1},token=token)
+        self.assertEqual(status,200)
+        self.assertEqual(changed["kind"],"canvas")
+
+    def test_lock_isolation_unlock_and_backup(self):
+        first = self.auth("setup","admin")[1]["token"]
+        second = self.auth("login","admin")[1]["token"]
+        stranger = self.auth("register","stranger")[1]["token"]
+        photo = base64.b64encode(b"\xff\xd8\xffsecret\xff\xd9").decode()
+        photo_id = self.req("/api/photos","POST",{"data":photo},token=first)[1]["id"]
+        image_path = "/api/photos/" + photo_id
+        body = "Secret ![Photo](" + image_path + ")"
+        note = self.req("/api/notes","POST",{"title":"Private","body":body},token=first)[1]
+        path = "/api/notes/" + note["id"]
+        lock = {"password":"my-test-password","locked":True,"version":1}
+        code, result, _ = self.req(path+"/lock","POST",lock,token=first)
+        self.assertEqual(code,200)
+        self.assertTrue(result["locked"])
+        self.assertEqual(result["body"],"")
+        self.assertEqual(self.req("/api/notes",token=second)[1]["notes"][0]["body"],"")
+        self.assertEqual(self.req(image_path,token=second)[0],423)
+        self.assertEqual(self.req(path,"PUT",{"title":"Oops","body":"","version":2},token=second)[0],423)
+        self.assertEqual(self.req(path+"/unlock","POST",{"password":"my-test-password"},token=stranger)[0],404)
+        self.assertEqual(self.req(path+"/unlock","POST",{"password":"incorrect"},token=second)[0],403)
+        device = "f"*64
+        self.assertEqual(self.req(path+"/unlock","POST",{"password":"my-test-password","device_key":device},token=first)[1]["body"],body)
+        self.assertEqual(self.req(image_path,token=first)[0],200)
+        self.assertEqual(self.req(image_path,token=second)[0],423)
+        self.assertEqual(self.req("/api/backup",token=first)[0],423)
+        backup = self.req("/api/backup/export","POST",{"password":"my-test-password"},token=first)[1]
+        self.assertEqual(backup["notes"][0]["body"],body)
+        self.assertTrue(backup["notes"][0]["locked"])
+        self.assertEqual(self.req(path+"/relock","POST",{},token=first)[0],200)
+        self.assertEqual(self.req(image_path,token=first)[0],423)
+        self.assertEqual(self.req(path+"/unlock","POST",{"device_key":device},token=second)[0],403)
+        self.assertEqual(self.req(path+"/unlock","POST",{"device_key":device},token=first)[1]["body"],body)
+        self.assertEqual(self.req(path+"/lock","POST",{"password":"my-test-password","locked":False,"version":2},token=first)[0],200)
+        self.assertEqual(self.req("/api/notes",token=second)[1]["notes"][0]["body"],body)
+
+    def test_live_merge_nonoverlap_and_conflict(self):
+        first = self.auth("setup","admin")[1]["token"]
+        second = self.auth("login","admin")[1]["token"]
+        self.assertTrue(self.req("/api/status")[1]["live_sync"])
+        initial = {"title":"Test","body":"one two three"}
+        note = self.req("/api/notes","POST",initial,token=first)[1]
+        path="/api/notes/"+note["id"]
+        self.assertEqual(self.req(path,token=second)[1]["body"],initial["body"])
+        base={"base_title":initial["title"],"base_body":initial["body"],"version":1,"title":"Test"}
+        self.assertEqual(self.req(path,"PUT",{**base,"body":"ONE two three"},token=first)[0],200)
+        status, merged, _ = self.req(path,"PUT",{**base,"body":"one two THREE"},token=second)
+        self.assertEqual(status,200)
+        self.assertEqual(merged["body"],"ONE two THREE")
+        self.assertEqual(self.req(path,"PUT",{**base,"body":"FIRST two three"},token=second)[0],409)
+        self.assertEqual(self.req(path,token=first)[1]["body"],"ONE two THREE")
+        self.assertEqual(app.merge_text("ab","aXb","aYb"),"aXYb")
 
     def test_invalid_input(self):
         self.assertEqual(self.req("/api/auth/setup", "POST", {"username":"bad name","password":"short"})[0], 400)

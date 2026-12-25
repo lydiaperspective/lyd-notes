@@ -7,6 +7,17 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import android.text.Html
+import android.text.SpannableStringBuilder
+import android.text.style.URLSpan
+import android.text.style.ClickableSpan
+import android.text.method.LinkMovementMethod
+import android.graphics.drawable.BitmapDrawable
+import android.view.View
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import org.commonmark.ext.gfm.tables.TablesExtension
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -17,6 +28,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -59,6 +75,10 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) acceptShortcut(intent)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) dark else light) {
+                SideEffect {
+                    if (model.current?.locked == true) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                }
                 NotesApp(model, onPin = { note ->
                     val requested = NoteWidgetProvider.pin(this, note)
                     Toast.makeText(this, if (requested) "Confirm the widget on your home screen."
@@ -77,6 +97,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         model.resumeNotification()
+        model.setForeground(true)
+    }
+
+    override fun onPause() {
+        model.setForeground(false)
+        super.onPause()
     }
 
     private fun acceptShortcut(intent: Intent?) {
@@ -96,7 +122,7 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
     var deleting by remember { mutableStateOf(false) }
     var logout by remember { mutableStateOf(false) }
     fun goBack() {
-        if (model.busy) return
+        if (model.busy || model.syncing) return
         if (model.dirty) discard = true else model.closeEditor()
     }
     BackHandler(enabled = model.screen == Screen.EDIT) { goBack() }
@@ -123,6 +149,11 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
             if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            AnimatedVisibility(model.notice.isNotBlank()) {
+                Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
+                    Text(model.notice, Modifier.padding(14.dp))
+                }
+            }
             if (model.error.isNotBlank()) {
                 Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
                     Text(model.error, Modifier.padding(14.dp), color = MaterialTheme.colorScheme.onErrorContainer)
@@ -132,11 +163,13 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
                 Screen.CONNECT -> Connection(model)
                 Screen.AUTH -> Account(model)
                 Screen.NOTES -> NotesList(model)
-                Screen.EDIT -> Editor(model, onDelete = { deleting = true }, onPin = onPin)
+                Screen.EDIT -> if (model.kind == "canvas") CanvasNoteEditor(model, onDelete = { deleting = true })
+                    else Editor(model, onDelete = { deleting = true }, onPin = onPin)
                 Screen.SETTINGS -> NotesSettings(model, onLogout = { logout = true })
             }
         }
     }
+    model.unlockTarget?.let { UnlockNoteDialog(model, it) }
     if (model.shortcutConfirmation) Confirm("Open another note?", "Your current note has unsaved changes. Discard them and open the shortcut?",
         onDismiss = { model.shortcutDecision(false) }, onConfirm = { model.shortcutDecision(true) })
     if (discard) Confirm("Discard changes?", "Changes that have not been saved will be lost.",
@@ -200,9 +233,9 @@ private fun Account(model: NotesModel) {
         OutlinedTextField(password, { password = it }, enabled = !model.busy, label = { Text("Password") },
             visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             singleLine = true, modifier = Modifier.fillMaxWidth(),
-            supportingText = if (create) ({ Text("At least 10 characters") }) else null)
+            supportingText = if (create) ({ Text("At least 8 characters") }) else null)
         Button(onClick = { model.authenticate(username, password); password = "" },
-            enabled = !model.busy && username.isNotBlank() && if (create) password.length >= 10 else password.isNotBlank(),
+            enabled = !model.busy && username.isNotBlank() && if (create) password.length >= 8 else password.isNotBlank(),
             modifier = Modifier.fillMaxWidth()) { Text(label) }
         if (mode != "setup" && model.status?.registrationEnabled == true) {
             TextButton(onClick = { password = ""; model.switchAuth() }, enabled = !model.busy,
@@ -213,33 +246,56 @@ private fun Account(model: NotesModel) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun NotesList(model: NotesModel) {
     var search by rememberSaveable { mutableStateOf("") }
-    val visible = model.notes.filter { it.title.contains(search, ignoreCase = true) || it.body.contains(search, ignoreCase = true) }
+    var archived by rememberSaveable { mutableStateOf(false) }
+    var tag by rememberSaveable { mutableStateOf("") }
+    var menu by remember { mutableStateOf<Note?>(null) }
+    var deleting by remember { mutableStateOf<Note?>(null) }
+    var tagNote by remember { mutableStateOf<Note?>(null) }
+    var lockNote by remember { mutableStateOf<Note?>(null) }
+    val tags = model.notes.flatMap { it.tags }.distinct().sorted()
+    val visible = model.notes.filter {
+        it.archived == archived && (tag.isEmpty() || tag in it.tags) &&
+            (it.title.contains(search, true) || it.body.contains(search, true))
+    }.sortedWith(compareByDescending<Note> { it.pinned }.thenByDescending { it.updatedAt })
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Your notes", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text(model.user?.let { it.username + if (it.role == "admin") " · Admin" else "" }.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Button(onClick = { model.open(null) }, enabled = !model.busy) { Text("+ New") }
+            Text(if (archived) "Archive" else "Your notes", Modifier.weight(1f),
+                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Button(onClick = { model.open(null) }, enabled = !model.busy) { Text("+ Note") }
+            TextButton(onClick = model::openCanvas, enabled = !model.busy) { Text("+ Canvas") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !archived, onClick = { archived = false }, label = { Text("Notes") })
+            FilterChip(selected = archived, onClick = { archived = true }, label = { Text("Archive") })
         }
         OutlinedTextField(search, { search = it }, label = { Text("Search notes") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        TextButton(onClick = model::refresh, enabled = !model.busy) { Text("Refresh from server") }
-        if (visible.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (search.isBlank()) "No notes yet. Create your first note." else "No matching notes.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = tag.isEmpty(), onClick = { tag = "" }, label = { Text("All tags") })
+            tags.forEach { value ->
+                FilterChip(selected = tag == value, onClick = { tag = if (tag == value) "" else value }, label = { Text(value) })
             }
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
+        }
+        PullToRefreshBox(isRefreshing = model.busy, onRefresh = model::refresh, modifier = Modifier.weight(1f)) {
+            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 16.dp)) {
+                if (visible.isEmpty()) item {
+                    Text(if (archived) "No archived notes." else "No matching notes.",
+                        Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 items(visible, key = { it.id }) { note ->
-                    Card(Modifier.fillMaxWidth().clickable(enabled = !model.busy) { model.open(note) }) {
+                    Card(Modifier.fillMaxWidth().animateContentSize().combinedClickable(
+                        enabled = !model.busy, onClick = { model.open(note) }, onLongClick = { menu = note })) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(note.title.ifBlank { "Untitled" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (note.body.isNotBlank()) Text(note.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text((if (note.locked) "🔒 " else "") + (if (note.pinned) "📌 " else "") + note.title.ifBlank { "Untitled" },
+                                style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (note.locked) Text("Locked note")
+                            else if (note.kind == "canvas") Text("Canvas drawing")
+                            else if (note.body.isNotBlank()) Text(note.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (note.tags.isNotEmpty()) Text(note.tags.joinToString(" · "), color = MaterialTheme.colorScheme.primary)
                             Text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(note.updatedAt)),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
@@ -248,6 +304,95 @@ private fun NotesList(model: NotesModel) {
             }
         }
     }
+    menu?.let { note ->
+        AlertDialog(onDismissRequest = { menu = null }, title = { Text(note.title.ifBlank { "Untitled" }) },
+            text = {
+                Column {
+                    TextButton(onClick = { menu = null; lockNote = note }) { Text(if (note.locked) "Remove lock" else "Lock note") }
+                    if (note.locked) TextButton(onClick = { menu = null; model.open(note) }) { Text("Unlock & open") }
+                    if (!note.locked) {
+                    TextButton(onClick = { menu = null; model.updateMetadata(note, pinned = !note.pinned) }) {
+                        Text(if (note.pinned) "Unpin" else "Pin to top")
+                    }
+                    TextButton(onClick = { menu = null; model.updateMetadata(note, archived = !note.archived) }) {
+                        Text(if (note.archived) "Restore from archive" else "Archive")
+                    }
+                    TextButton(onClick = { menu = null; tagNote = note }) { Text("Edit tags") }
+                    TextButton(onClick = { menu = null; deleting = note }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }, confirmButton = { TextButton(onClick = { menu = null }) { Text("Close") } })
+    }
+    deleting?.let { note ->
+        Confirm("Delete note?", "This permanently deletes the note from the server.", { deleting = null }) {
+            deleting = null; model.deleteNote(note)
+        }
+    }
+    lockNote?.let { note -> PasswordDialog(if (note.locked) "Remove note lock" else "Lock note",
+        "Use your account password. The title and tags remain visible; the note body is protected by the server. Previously cached copies may still exist.",
+        { lockNote = null }) { password -> lockNote = null; model.changeLock(note, !note.locked, password) } }
+    tagNote?.let { note -> TagDialog(note.tags, { tagNote = null }) { values ->
+        tagNote = null; model.updateMetadata(note, tags = values)
+    } }
+
+}
+
+@Composable
+private fun PasswordDialog(title: String, message: String, dismiss: () -> Unit, confirm: (String) -> Unit) {
+    var password by remember { mutableStateOf("") }
+    AlertDialog(onDismissRequest = dismiss, title = { Text(title) }, text = {
+        Column {
+            Text(message)
+            OutlinedTextField(password, { password = it }, label = { Text("Account password") },
+                visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                singleLine = true)
+        }
+    }, dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { confirm(password); password = "" }, enabled = password.isNotBlank()) { Text("Confirm") } })
+}
+
+@Composable
+private fun UnlockNoteDialog(model: NotesModel, note: Note) {
+    val context = LocalContext.current
+    val access = remember { BiometricNoteAccess(context) }
+    var password by remember { mutableStateOf("") }
+    var enableBiometrics by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    AlertDialog(onDismissRequest = { if (!model.busy) model.cancelUnlock() }, title = { Text("Unlock note") },
+        text = {
+            Column {
+                Text(note.title.ifBlank { "Untitled" })
+                if (access.has(note.id)) OutlinedButton(onClick = {
+                    access.unlock(note.id, { key -> model.unlock(note, null, key) }, { message = it })
+                }, enabled = !model.busy) { Text("Unlock with biometrics") }
+                OutlinedTextField(password, { password = it }, label = { Text("Account password") },
+                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    singleLine = true)
+                if (access.supported()) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(enableBiometrics, { enableBiometrics = it })
+                    Text("Enable biometric unlock on this device")
+                }
+                if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error)
+                if (model.error.isNotBlank()) Text(model.error, color = MaterialTheme.colorScheme.error)
+            }
+        }, dismissButton = { TextButton(onClick = model::cancelUnlock, enabled = !model.busy) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = {
+            val key = if (enableBiometrics) access.newCredential() else null
+            model.unlock(note, password, key) {
+                if (key != null) access.enroll(note.id,key,{ Toast.makeText(context,"Biometric unlock enabled.",Toast.LENGTH_SHORT).show() },
+                    { Toast.makeText(context,it,Toast.LENGTH_LONG).show() })
+            }
+            password = ""
+        }, enabled = password.isNotBlank() && !model.busy) { Text("Unlock") } })
+}
+
+@Composable
+private fun TagDialog(tags: List<String>, dismiss: () -> Unit, save: (List<String>) -> Unit) {
+    var input by remember(tags) { mutableStateOf(tags.joinToString(", ")) }
+    AlertDialog(onDismissRequest = dismiss, title = { Text("Note tags") },
+        text = { OutlinedTextField(input, { input = it }, label = { Text("Comma-separated tags") }) },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { save(input.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()) }) { Text("Save") } })
 }
 
 private data class Format(val label: String, val before: String, val after: String = "")
@@ -260,18 +405,44 @@ private val formats = listOf(
 
 @Composable
 private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Unit) {
+    var linkPicker by remember { mutableStateOf(false) }
+    var tableEditor by remember { mutableStateOf(false) }
+    var tags by remember { mutableStateOf(false) }
+    var targetLink by remember { mutableStateOf<Note?>(null) }
+    var reloadConflict by remember { mutableStateOf(false) }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { it?.let(model::addPhoto) }
+    val photoIds = remember(model.body.text) {
+        Regex("!\\[[^]]*]\\(/api/photos/([a-f0-9-]{36})\\)").findAll(model.body.text)
+            .map { it.groupValues[1] }.distinct().toList()
+    }
+    val bitmaps = remember(model.current?.id) { mutableStateMapOf<String, android.graphics.Bitmap>() }
+    LaunchedEffect(photoIds) {
+        for (id in photoIds) if (id !in bitmaps) {
+            try { bitmaps[id] = model.photo(id) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { /* Keep the Markdown reference if unavailable. */ }
+        }
+    }
+    fun follow(note: Note) { if (model.dirty) targetLink = note else model.open(note) }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(model.title, { if (it.length <= 250) model.title = it }, enabled = !model.busy,
             label = { Text("Title") }, placeholder = { Text("Untitled note") }, singleLine = true,
             modifier = Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (model.dirty) "Unsaved changes" else if (model.current == null) "New draft" else "Synced",
+            Text(if (model.syncMessage.isNotBlank()) model.syncMessage else if (model.dirty) "Unsaved changes" else if (model.current == null) "New draft" else "Synced",
                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = { model.preview = !model.preview }, enabled = !model.busy) {
                 Text(if (model.preview) "Edit" else "Preview")
             }
         }
+        if (model.syncConflict) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = model::saveConflictCopy, enabled = !model.busy) { Text("Save draft as copy") }
+            TextButton(onClick = { reloadConflict = true }, enabled = !model.busy) { Text("Reload server note") }
+        }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            OutlinedButton(onClick = { photoPicker.launch("image/*") }, enabled = !model.busy) { Text("Photo") }
+            OutlinedButton(onClick = { linkPicker = true }, enabled = !model.busy) { Text("Link note") }
+            OutlinedButton(onClick = { tableEditor = true }, enabled = !model.busy) { Text("Table") }
             formats.forEach { format ->
                 OutlinedButton(onClick = { model.format(format.before, format.after) }, enabled = !model.preview && !model.busy,
                     contentPadding = PaddingValues(horizontal = 12.dp)) { Text(format.label) }
@@ -279,38 +450,94 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
         }
         if (model.preview) {
             val color = MaterialTheme.colorScheme.onSurface.toArgb()
-            val document = remember(model.body.text) { markdownHtml(model.body.text) }
-            Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            val parts = remember(model.body.text) { previewParts(model.body.text) }
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (part in parts) {
+                    if (part is PreviewPart.Table) { TablePreview(part); continue }
+                    val document = remember(part) { markdownHtml((part as PreviewPart.Markdown).value) }
                 AndroidView(factory = { context -> TextView(context).apply {
                     textSize = 16f
                     setTextIsSelectable(true)
                     setPadding(12, 10, 12, 10)
                 } }, update = { view ->
                     view.setTextColor(color)
-                    view.text = Html.fromHtml(document, Html.FROM_HTML_MODE_COMPACT)
+                    val rendered = Html.fromHtml(document, Html.FROM_HTML_MODE_COMPACT, { source ->
+                        val bitmap = bitmaps[source.removePrefix("/api/photos/")]
+                        bitmap?.let {
+                            BitmapDrawable(view.resources, it).apply {
+                                val width = minOf(view.resources.displayMetrics.widthPixels - 96, it.width).coerceAtLeast(1)
+                                setBounds(0, 0, width, (width.toLong() * it.height / it.width).toInt())
+                            }
+                        }
+                    }, null)
+                    val styled = SpannableStringBuilder(rendered)
+                    for (span in styled.getSpans(0, styled.length, URLSpan::class.java)) {
+                        val id = span.url.removePrefix("/note/")
+                        val linked = model.notes.find { span.url == "/note/${it.id}" && it.id == id }
+                        val start = styled.getSpanStart(span); val end = styled.getSpanEnd(span)
+                        styled.removeSpan(span)
+                        if (linked != null) styled.setSpan(object : ClickableSpan() {
+                            override fun onClick(widget: View) { follow(linked) }
+                        }, start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                    view.movementMethod = LinkMovementMethod.getInstance()
+                    view.text = styled
                 }, modifier = Modifier.fillMaxWidth())
+                }
             }
         } else {
-            OutlinedTextField(model.body, { if (it.text.length <= 250_000) model.body = it },
-                enabled = !model.busy, placeholder = { Text("Start writing in Markdown…") },
+            OutlinedTextField(model.body, model::editBody, visualTransformation = MarkdownVisualTransformation,
+                enabled = !model.busy, placeholder = { Text("Start writing…") },
                 modifier = Modifier.fillMaxWidth().weight(1f))
+            if (photoIds.any { it in bitmaps }) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                photoIds.forEach { id -> bitmaps[id]?.let { Image(it.asImageBitmap(), "Attached photo", Modifier.height(84.dp).widthIn(max = 140.dp)) } }
+            }
         }
         model.current?.let { note ->
-            TextButton(onClick = { onPin(note) }, enabled = !model.busy && !model.dirty) { Text("Pin to home screen") }
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                TextButton(onClick = { onPin(note) }, enabled = !note.locked && !model.busy && !model.dirty) { Text("Pin to home screen") }
+                TextButton(onClick = { tags = true }, enabled = !model.busy && !model.syncing && !model.dirty) { Text("Tags") }
+            }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (model.current != null) TextButton(onClick = onDelete, enabled = !model.busy) {
                 Text("Delete", color = MaterialTheme.colorScheme.error)
             }
             Spacer(Modifier.weight(1f))
-            Button(onClick = model::save, enabled = !model.busy) { Text("Save & sync") }
+            Button(onClick = model::save, enabled = !model.busy && !model.syncing && !model.syncConflict) { Text("Save & sync") }
         }
     }
+    if (linkPicker) AlertDialog(onDismissRequest = { linkPicker = false }, title = { Text("Link to a note") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                items(model.notes.filter { it.id != model.current?.id }, key = { it.id }) { note ->
+                    TextButton(onClick = {
+                        val label = note.title.ifBlank { "Untitled" }.replace(Regex("[\\[\\]\\r\\n]"), " ")
+                        model.insertMarkdown("[$label](/note/${note.id})"); linkPicker = false
+                    }) { Text(note.title.ifBlank { "Untitled" }) }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { linkPicker = false }) { Text("Cancel") } })
+    if (tableEditor) MarkdownTableDialog(model.body, { tableEditor = false }) { model.body = it; tableEditor = false }
+    if (tags) model.current?.let { note -> TagDialog(note.tags, { tags = false }) {
+        tags = false; model.updateMetadata(note, tags = it)
+    } }
+    if (reloadConflict) Confirm("Reload server note?", "This discards the unsynced local draft.", { reloadConflict = false }) {
+        reloadConflict = false; model.discardConflict()
+    }
+    targetLink?.let { note -> Confirm("Open linked note?", "Discard unsaved changes before opening the linked note?",
+        { targetLink = null }) { targetLink = null; model.open(note) } }
 }
 
 @Composable
 private fun NotesSettings(model: NotesModel, onLogout: () -> Unit) {
     val context = LocalContext.current
+    var backupPassword by remember { mutableStateOf<String?>(null) }
+    var confirmBackup by remember { mutableStateOf(false) }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri?.let { model.exportBackup(it, backupPassword) }; backupPassword = null
+    }
+    val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::restoreBackup) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         // Retain the user's preference; the system permission can be enabled later.
         model.updateQuickNotePreference(true)
@@ -344,15 +571,28 @@ private fun NotesSettings(model: NotesModel, onLogout: () -> Unit) {
         Text("Widgets show note text on your home screen. Avoid pinning sensitive information.",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         HorizontalDivider()
+        ReminderPanel()
+        HorizontalDivider()
+        Text("Backup & restore", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("Export all server notes, including archived notes. Backups contain private note text. Restore adds missing notes and never overwrites existing notes.")
+        OutlinedButton(onClick = {
+            if (model.notes.any { it.locked }) confirmBackup = true else export.launch("lyd-notes-backup.json")
+        }, enabled = !model.busy) { Text("Export backup") }
+        OutlinedButton(onClick = { restore.launch(arrayOf("application/json", "text/plain")) }, enabled = !model.busy) { Text("Restore backup") }
+        HorizontalDivider()
         Text("Account", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(model.user?.username.orEmpty(), style = MaterialTheme.typography.titleMedium)
         Text(model.address, color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedButton(onClick = onLogout, enabled = !model.busy) { Text("Sign out") }
     }
+    if (confirmBackup) PasswordDialog("Export locked notes?", "The resulting JSON includes private notes in plaintext. Store it securely.",
+        { confirmBackup = false }) { password ->
+        backupPassword = password; confirmBackup = false; export.launch("lyd-notes-backup.json")
+    }
 }
 
 internal fun markdownHtml(markdown: String): String {
-    val extensions = listOf(StrikethroughExtension.create())
+    val extensions = listOf(StrikethroughExtension.create(), TablesExtension.create())
     val parser = Parser.builder().extensions(extensions).build()
     val renderer = HtmlRenderer.builder().extensions(extensions).escapeHtml(true).sanitizeUrls(true).build()
     val tasks = markdown.replace(Regex("(?m)^- \\[ \\] "), "- ☐ ").replace(Regex("(?mi)^- \\[x\\] "), "- ☑ ")

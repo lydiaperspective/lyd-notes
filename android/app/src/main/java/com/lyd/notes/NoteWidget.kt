@@ -49,6 +49,8 @@ internal data class WidgetSnapshot(
         private const val MAX_TASKS = 100
         private const val MAX_LABEL = 200
         fun from(note: Note): WidgetSnapshot {
+            if (note.locked) return WidgetSnapshot(note.id, note.title, "Locked note · Open in LYD Notes", version = note.version)
+            if (note.kind == "canvas") return WidgetSnapshot(note.id, note.title, "Canvas drawing · Open in LYD Notes", version = note.version)
             val parsed = Checklist.parse(note.body)
             return WidgetSnapshot(note.id, note.title, note.body.take(1800), false, note.version,
                 parsed.structure, parsed.tasks.take(MAX_TASKS).map { it.copy(label = it.label.take(MAX_LABEL)) }, parsed.tasks.size)
@@ -142,6 +144,7 @@ internal class WidgetStore(private val context: Context) {
     }
 
     fun beginPin(note: Note): String? {
+        if (note.locked) return null
         val scope = scope() ?: return null
         val nonce = UUID.randomUUID().toString()
         // Remove abandoned pin requests before storing another one.
@@ -347,7 +350,7 @@ class NoteWidgetConfigureActivity : ComponentActivity() {
                         } else {
                             OutlinedTextField(search, { search = it }, label = { Text("Search notes") },
                                 modifier = Modifier.fillMaxWidth(), singleLine = true)
-                            val visible = notes.filter { it.title.contains(search, true) || it.body.contains(search, true) }
+                            val visible = notes.filter { !it.locked && it.kind == "text" && (it.title.contains(search, true) || it.body.contains(search, true)) }
                             if (visible.isEmpty()) Text("No matching saved notes.")
                             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(visible, key = { it.id }) { note ->
