@@ -20,6 +20,13 @@ class MarkdownEditingTest {
         assertEquals(0, result.selection.start)
     }
 
+    @Test fun separateLiveEditsMergeAndOverlapIsRejected() {
+        assertEquals("ONE two THREE", mergeDraft("one two three","ONE two three","one two THREE"))
+        assertNull(mergeDraft("one two three","ONE two three","FIRST two three"))
+        assertEquals("aXYb",mergeDraft("ab","aXb","aYb"))
+        assertEquals(TextRange(5),remapSelection("abc","xxabc",TextRange(3)))
+    }
+
     @Test fun headingIsStyledWithoutVisibleMarker() {
         val result = MarkdownVisualTransformation.filter(AnnotatedString("# Hello"))
         assertEquals("Hello", result.text.text)

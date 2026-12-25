@@ -24,6 +24,29 @@ internal fun markdownShortcut(previous: TextFieldValue, next: TextFieldValue): T
         val replacement = "```\n\n```"
         return TextFieldValue(next.text.replaceRange(lineStart, cursor, replacement), TextRange(lineStart + 4))
     }
+    val beforeLine = next.text.substring(0,lineStart)
+    val insideFence = beforeLine.lineSequence().count { it.startsWith("```") } % 2 != 0
+    if (!insideFence && next.text.length == previous.text.length + 1 && prefix.endsWith(" ")) {
+        for (marker in listOf("**", "~~", "_", "`")) {
+            val opening = prefix.dropLast(1)
+            if (opening.endsWith(marker)) {
+                val start = cursor - marker.length - 1
+                if (start >= lineStart && (start == lineStart || next.text[start-1].isWhitespace())) {
+                    return TextFieldValue(next.text.replaceRange(start,cursor,marker+marker), TextRange(start+marker.length))
+                }
+            }
+        }
+    }
+    if (previous.selection.collapsed && previous.text.length == next.text.length + 1 &&
+        previous.selection.start == cursor + 1) {
+        val before = previous.selection.start
+        for (marker in listOf("**","~~","_","`")) {
+            val start = before-marker.length; val end = before+marker.length
+            if (start >= 0 && end <= previous.text.length && previous.text.substring(start,end) == marker+marker) {
+                return TextFieldValue(previous.text.removeRange(start,end), TextRange(start))
+            }
+        }
+    }
     // An empty formatted heading keeps its Markdown prefix until backspace removes the space.
     if (previous.selection.collapsed && previous.text.length == next.text.length + 1 &&
         previous.selection.start == cursor + 1 && prefix.matches(Regex("#{1,6}")) &&

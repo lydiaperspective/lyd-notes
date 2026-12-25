@@ -97,6 +97,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         model.resumeNotification()
+        model.setForeground(true)
+    }
+
+    override fun onPause() {
+        model.setForeground(false)
+        super.onPause()
     }
 
     private fun acceptShortcut(intent: Intent?) {
@@ -116,7 +122,7 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
     var deleting by remember { mutableStateOf(false) }
     var logout by remember { mutableStateOf(false) }
     fun goBack() {
-        if (model.busy) return
+        if (model.busy || model.syncing) return
         if (model.dirty) discard = true else model.closeEditor()
     }
     BackHandler(enabled = model.screen == Screen.EDIT) { goBack() }
@@ -403,6 +409,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
     var tableEditor by remember { mutableStateOf(false) }
     var tags by remember { mutableStateOf(false) }
     var targetLink by remember { mutableStateOf<Note?>(null) }
+    var reloadConflict by remember { mutableStateOf(false) }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { it?.let(model::addPhoto) }
     val photoIds = remember(model.body.text) {
         Regex("!\\[[^]]*]\\(/api/photos/([a-f0-9-]{36})\\)").findAll(model.body.text)
@@ -422,11 +429,15 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
             label = { Text("Title") }, placeholder = { Text("Untitled note") }, singleLine = true,
             modifier = Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (model.dirty) "Unsaved changes" else if (model.current == null) "New draft" else "Synced",
+            Text(if (model.syncMessage.isNotBlank()) model.syncMessage else if (model.dirty) "Unsaved changes" else if (model.current == null) "New draft" else "Synced",
                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = { model.preview = !model.preview }, enabled = !model.busy) {
                 Text(if (model.preview) "Edit" else "Preview")
             }
+        }
+        if (model.syncConflict) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = model::saveConflictCopy, enabled = !model.busy) { Text("Save draft as copy") }
+            TextButton(onClick = { reloadConflict = true }, enabled = !model.busy) { Text("Reload server note") }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             OutlinedButton(onClick = { photoPicker.launch("image/*") }, enabled = !model.busy) { Text("Photo") }
@@ -439,8 +450,11 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
         }
         if (model.preview) {
             val color = MaterialTheme.colorScheme.onSurface.toArgb()
-            val document = remember(model.body.text) { markdownHtml(model.body.text) }
-            Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            val parts = remember(model.body.text) { previewParts(model.body.text) }
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (part in parts) {
+                    if (part is PreviewPart.Table) { TablePreview(part); continue }
+                    val document = remember(part) { markdownHtml((part as PreviewPart.Markdown).value) }
                 AndroidView(factory = { context -> TextView(context).apply {
                     textSize = 16f
                     setTextIsSelectable(true)
@@ -469,6 +483,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                     view.movementMethod = LinkMovementMethod.getInstance()
                     view.text = styled
                 }, modifier = Modifier.fillMaxWidth())
+                }
             }
         } else {
             OutlinedTextField(model.body, model::editBody, visualTransformation = MarkdownVisualTransformation,
@@ -481,7 +496,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
         model.current?.let { note ->
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 TextButton(onClick = { onPin(note) }, enabled = !note.locked && !model.busy && !model.dirty) { Text("Pin to home screen") }
-                TextButton(onClick = { tags = true }, enabled = !model.busy && !model.dirty) { Text("Tags") }
+                TextButton(onClick = { tags = true }, enabled = !model.busy && !model.syncing && !model.dirty) { Text("Tags") }
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -489,7 +504,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                 Text("Delete", color = MaterialTheme.colorScheme.error)
             }
             Spacer(Modifier.weight(1f))
-            Button(onClick = model::save, enabled = !model.busy) { Text("Save & sync") }
+            Button(onClick = model::save, enabled = !model.busy && !model.syncing && !model.syncConflict) { Text("Save & sync") }
         }
     }
     if (linkPicker) AlertDialog(onDismissRequest = { linkPicker = false }, title = { Text("Link to a note") },
@@ -507,6 +522,9 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
     if (tags) model.current?.let { note -> TagDialog(note.tags, { tags = false }) {
         tags = false; model.updateMetadata(note, tags = it)
     } }
+    if (reloadConflict) Confirm("Reload server note?", "This discards the unsynced local draft.", { reloadConflict = false }) {
+        reloadConflict = false; model.discardConflict()
+    }
     targetLink?.let { note -> Confirm("Open linked note?", "Discard unsaved changes before opening the linked note?",
         { targetLink = null }) { targetLink = null; model.open(note) } }
 }

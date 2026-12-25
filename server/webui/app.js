@@ -1,12 +1,16 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const show = (id, value) => { $(id).hidden = !value; };
-let status, mode = "login", user, notes = [], selected = null, dirty = false, busy = false, preview = false;
+let status, mode = "login", user, notes = [], selected = null, dirty = false, busy = false, preview = false, syncing = false, conflict = false;
 async function api(path, method = "GET", data) {
-  const res = await fetch("/api" + path, {method, credentials:"same-origin", headers:{"X-Lyd-Client":"web", ...(data ? {"Content-Type":"application/json"} : {})}, ...(data ? {body:JSON.stringify(data)} : {})});
-  const result = await res.json();
-  if (!res.ok) throw Object.assign(new Error(result.error || "Request failed"), {status:res.status});
-  return result;
+  const controller = new AbortController();
+  const timeout = setTimeout(()=>controller.abort(),15000);
+  try {
+    const res = await fetch("/api" + path, {method, signal:controller.signal, credentials:"same-origin", headers:{"X-Lyd-Client":"web", ...(data ? {"Content-Type":"application/json"} : {})}, ...(data ? {body:JSON.stringify(data)} : {})});
+    const result = await res.json();
+    if (!res.ok) throw Object.assign(new Error(result.error || "Request failed"), {status:res.status});
+    return result;
+  } finally { clearTimeout(timeout); }
 }
 function authMode(next) {
   mode = next;
@@ -51,17 +55,19 @@ $("auth-form").onsubmit = async event => {
     if(mode === "setup" && e.status === 409) { try { status = await api("/status"); if(!status.setup_required) authMode("login"); } catch(_) {} }
   } finally { $("auth-submit").disabled = false; }
 };
-function canLeave() { return !dirty || confirm("Discard unsaved changes?"); }
+function canLeave() { if(syncing) return false; return !dirty || confirm("Discard unsaved changes?"); }
 function setBusy(value) {
   busy = value;
   for (const id of ["new-note","refresh","save","delete","logout","title","body","preview-toggle","tags","pinned","archived","note-link","photo-upload","lock-note","export-backup","restore-backup"]) $(id).disabled = value;
   for(const b of document.querySelectorAll("[data-format]")) b.disabled = value || selected?.kind === "canvas";
+  $("save").disabled = value || conflict;
   for(const id of ["body","preview-toggle","photo-upload","note-link"]) $(id).disabled = value || selected?.kind === "canvas";
 }
 function select(note, force = false) {
   if (!force && (busy || !canLeave())) return;
   if (selected?.locked && selected.id !== note?.id) api("/notes/"+selected.id+"/relock","POST",{}).catch(()=>{});
-  selected = note; dirty = false; preview = false;
+  selected = note; dirty = false; preview = false; conflict = false;
+  show("save-copy",false); show("reload-conflict",false);
   show("empty", !note); show("document", !!note); show("preview", false); show("body", true);
   $("preview-toggle").textContent = "Preview";
   if(note) {
@@ -100,7 +106,7 @@ async function openSelected(note) {
   finally { setBusy(false); }
 }
 $("lock-note").onclick=async()=>{
-  if(!selected?.id || busy || dirty) { $("workspace-message").textContent="Save the note before changing its lock."; return; }
+  if(!selected?.id || busy || syncing || dirty) { $("workspace-message").textContent="Save the note before changing its lock."; return; }
   const password=await askPassword(selected.locked?"Remove note lock":"Lock note");
   if(password===null) return;
   setBusy(true);
@@ -170,7 +176,7 @@ function markDirty() { dirty = true; $("save-state").textContent = "Unsaved chan
 $("title").oninput = $("body").oninput = $("tags").oninput = markDirty;
 $("pinned").onchange = $("archived").onchange = markDirty;
 $("save").onclick = async () => {
-  if(!selected || busy) return;
+  if(!selected || busy || syncing || conflict) return;
   setBusy(true); $("workspace-message").textContent = "";
   try {
     const data = {title:$("title").value,body:$("body").value,version:selected.version,kind:selected.kind||"text",archived:$("archived").checked,pinned:$("pinned").checked,tags:$("tags").value.split(",").map(t=>t.trim()).filter(Boolean)};
@@ -180,7 +186,7 @@ $("save").onclick = async () => {
   finally { setBusy(false); }
 };
 $("delete").onclick = async () => {
-  if(!selected?.id || busy || !confirm("Delete this note permanently?")) return;
+  if(!selected?.id || busy || syncing || !confirm("Delete this note permanently?")) return;
   setBusy(true);
   try { await api("/notes/"+selected.id,"DELETE",{version:selected.version}); notes=notes.filter(n=>n.id!==selected.id); select(null,true); }
   catch(e) { $("workspace-message").textContent=e.message; }
@@ -301,7 +307,24 @@ function renderPreview() {
     return;
   }
   let inFence=false;
-  for(let line of $("body").value.split("\n")) {
+  const lines=$("body").value.split("\n");
+  const pipeCells=line=>line.trim().slice(1,-1).split(/(?<!\\)\|/).map(s=>s.trim().replace(/\\\|/g,"|"));
+  const tableLine=line=>line?.trim().startsWith("|")&&line.trim().endsWith("|");
+  for(let index=0;index<lines.length;index++) {
+    let line=lines[index];
+    if(!inFence&&tableLine(line)&&tableLine(lines[index+1])&&pipeCells(lines[index+1]).every(c=>/^:?-{3,}:?$/.test(c))){
+      const headers=pipeCells(line), widths=pipeCells(lines[++index]);
+      const wrapper=document.createElement("div");wrapper.className="table-scroll";
+      const table=document.createElement("table");const cols=document.createElement("colgroup");
+      for(let c=0;c<headers.length;c++){const col=document.createElement("col");const d=(widths[c]||"---").replace(/:/g,"").length;col.setAttribute("width",d<=3?120:Math.min(260,Math.max(80,d*10)));cols.append(col);}
+      table.append(cols);
+      const head=document.createElement("tr");headers.forEach(value=>{const th=document.createElement("th");inline(th,value);head.append(th);});table.append(head);
+      while(tableLine(lines[index+1])){
+        const cells=pipeCells(lines[++index]), row=document.createElement("tr");
+        for(let c=0;c<headers.length;c++){const td=document.createElement("td");inline(td,cells[c]||"");row.append(td);}table.append(row);
+      }
+      wrapper.append(table);target.append(wrapper);continue;
+    }
     if(line.startsWith("```")) {inFence=!inFence;continue;}
     let tag="div"; const heading=line.match(/^(#{1,6}) /);
     if(inFence) tag="code";
@@ -317,5 +340,78 @@ $("preview-toggle").onclick = () => {
   preview=!preview;show("body",!preview);show("preview",preview);
   $("preview-toggle").textContent=preview?"Edit":"Preview";if(preview) renderPreview();
 };
+
+function editSpan(base, value) {
+  let start=0, suffix=0;
+  while(start<Math.min(base.length,value.length)&&base[start]===value[start]) start++;
+  while(suffix<Math.min(base.length,value.length)-start&&base[base.length-suffix-1]===value[value.length-suffix-1]) suffix++;
+  return {start,end:base.length-suffix,inserted:value.slice(start,value.length-suffix)};
+}
+function mergeDraft(base, remote, local) {
+  if(remote===base||local===remote) return local;
+  if(local===base) return remote;
+  const a=editSpan(base,remote), b=editSpan(base,local);
+  if(a.start===a.end&&a.start===b.start&&b.start===b.end) return base.slice(0,a.start)+a.inserted+b.inserted+base.slice(a.start);
+  let first,second;
+  if(a.start<b.start&&a.end<=b.start) {first=a;second=b;}
+  else if(b.start<a.start&&b.end<=a.start){first=b;second=a;}
+  else return null;
+  return base.slice(0,first.start)+first.inserted+base.slice(first.end,second.start)+second.inserted+base.slice(second.end);
+}
+function noteTags(){ return $("tags").value.split(",").map(t=>t.trim()).filter(Boolean); }
+function metaChanged(n){return !!n.archived!==$("archived").checked||!!n.pinned!==$("pinned").checked||
+  JSON.stringify(n.tags||[])!==JSON.stringify(noteTags());}
+function updateInput(input,value){
+  if(input.value===value)return;
+  const edit=editSpan(input.value,value),start=input.selectionStart,end=input.selectionEnd;
+  const map=i=>i<edit.start?i:i>=edit.end?i+edit.inserted.length-(edit.end-edit.start):edit.start+edit.inserted.length;
+  input.value=value;input.setSelectionRange(Math.max(0,map(start)),Math.max(0,map(end)));
+}
+function stopLive(message){
+  conflict=true;$("save-state").textContent=message;show("save-copy",true);show("reload-conflict",true);$("save").disabled=true;
+}
+async function liveSync(){
+  if(!status?.live_sync||!selected||busy||syncing||conflict||selected.locked||selected.kind==="canvas"||document.hidden) return;
+  const base=selected, sentTitle=$("title").value,sentBody=$("body").value;
+  // Metadata edits are deliberately submitted with explicit Save (version check).
+  if(metaChanged(base))return;
+  const editing=sentTitle!==base.title||sentBody!==base.body;
+  if(!editing&&!base.id)return;
+  syncing=true;if(editing)$("save-state").textContent="Syncing…";
+  try{
+    const data={title:sentTitle,body:sentBody,version:base.version,base_title:base.title,base_body:base.body};
+    const saved=editing?await api(base.id?"/notes/"+base.id:"/notes",base.id?"PUT":"POST",data):await api("/notes/"+base.id);
+    const title=mergeDraft(sentTitle,saved.title,$("title").value),body=mergeDraft(sentBody,saved.body,$("body").value);
+    const localMetadataEdited=metaChanged(base);
+    selected=saved;
+    if(editing||saved.version!==base.version){notes=[saved,...notes.filter(n=>n.id!==saved.id)];renderList();}
+    if(title===null||body===null){dirty=true;stopLive("Concurrent edits overlap. Draft kept.");return;}
+    updateInput($("title"),title);updateInput($("body"),body);
+    if(!localMetadataEdited){$("tags").value=(saved.tags||[]).join(", ");$("pinned").checked=!!saved.pinned;$("archived").checked=!!saved.archived;}
+    dirty=title!==saved.title||body!==saved.body||metaChanged(saved);
+    show("delete",true);show("lock-note",true);
+    $("save-state").textContent=dirty?"Pending changes":"Live · synced";
+    if(preview)renderPreview();
+  }catch(e){
+    if([409,423,404,401].includes(e.status)){stopLive("Sync stopped: "+e.message);}
+    else $("save-state").textContent="Offline · draft kept in editor";
+  }finally{syncing=false;}
+}
+$("save-copy").onclick=async()=>{
+  if(!selected||busy||syncing)return;
+  setBusy(true);
+  try{
+    const saved=await api("/notes","POST",{title:($("title").value+" (conflict copy)").slice(0,250),body:$("body").value});
+    notes=[saved,...notes];select(saved,true);
+  }catch(e){$("workspace-message").textContent=e.message;}finally{setBusy(false);}
+};
+$("reload-conflict").onclick=async()=>{
+  if(!confirm("Discard the unsynced local draft?"))return;
+  setBusy(true);
+  try{notes=(await api("/notes")).notes;const latest=notes.find(n=>n.id===selected?.id);select(latest&&!latest.locked?latest:null,true);}
+  catch(e){$("workspace-message").textContent=e.message;}finally{setBusy(false);}
+};
+setInterval(liveSync,700);
+
 window.addEventListener("beforeunload",event=>{if(dirty){event.preventDefault();event.returnValue="";}});
 boot();

@@ -7,7 +7,7 @@ import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URI
 
-data class ServerStatus(val setupRequired: Boolean, val registrationEnabled: Boolean)
+data class ServerStatus(val setupRequired: Boolean, val registrationEnabled: Boolean, val liveSync: Boolean = false)
 data class User(val username: String, val role: String)
 data class Note(val id: String, val title: String, val body: String, val version: Int, val updatedAt: Long,
     val archived: Boolean = false, val pinned: Boolean = false, val tags: List<String> = emptyList(), val kind: String = "text", val locked: Boolean = false)
@@ -62,7 +62,7 @@ class Api(private val address: String, private val token: String? = null) {
         require(json.optString("service") == "lyd-notes" && json.optInt("api_version") == 1) {
             "This is not a compatible LYD Notes server."
         }
-        return ServerStatus(json.getBoolean("setup_required"), json.getBoolean("registration_enabled"))
+        return ServerStatus(json.getBoolean("setup_required"), json.getBoolean("registration_enabled"), json.optBoolean("live_sync"))
     }
     suspend fun authenticate(mode: String, name: String, password: String): Session {
         val json = request("/auth/$mode", "POST", JSONObject().put("username", name.trim()).put("password", password))
@@ -73,8 +73,10 @@ class Api(private val address: String, private val token: String? = null) {
         val array = request("/notes").getJSONArray("notes")
         return List(array.length()) { note(array.getJSONObject(it)) }
     }
+    suspend fun getNote(id: String): Note = note(request("/notes/$id"))
     suspend fun save(existing: Note?, title: String, body: String, kind: String = existing?.kind ?: "text"): Note {
         val data = JSONObject().put("title", title).put("body", body).put("version", existing?.version ?: 0).put("kind",kind)
+        if (existing != null && existing.kind == "text") data.put("base_title",existing.title).put("base_body",existing.body)
         return note(request(if (existing == null) "/notes" else "/notes/${existing.id}",
             if (existing == null) "POST" else "PUT", data))
     }

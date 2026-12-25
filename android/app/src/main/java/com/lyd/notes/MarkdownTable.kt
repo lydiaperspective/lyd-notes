@@ -1,6 +1,8 @@
 package com.lyd.notes
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -11,7 +13,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 
-private data class TableData(val start: Int, val end: Int, val cells: List<List<String>>)
+private data class TableData(val start: Int, val end: Int, val cells: List<List<String>>, val widths: List<Float>)
 
 private fun selectedTable(body: TextFieldValue): TableData? {
     val text = body.text
@@ -36,14 +38,15 @@ private fun selectedTable(body: TextFieldValue): TableData? {
     val count = rows.maxOf { it.size }
     val start = lines.take(first).sumOf { it.length + 1 }
     val end = lines.take(last + 1).sumOf { it.length + 1 } - 1
-    return TableData(start, end, rows.map { it + List(count - it.size) { "" } })
+    return TableData(start, end, rows.map { it + List(count - it.size) { "" } },
+        List(count) { i -> separator.getOrNull(i)?.count { it == '-' }?.let { if (it <= 3) 120f else (it*10f).coerceIn(80f,260f) } ?: 120f })
 }
 
 @Composable
 internal fun MarkdownTableDialog(body: TextFieldValue, dismiss: () -> Unit, save: (TextFieldValue) -> Unit) {
     val original = remember(body.text, body.selection) { selectedTable(body) }
     var cells by remember { mutableStateOf(original?.cells ?: listOf(listOf("Column 1", "Column 2"), listOf("", ""))) }
-    var widths by remember { mutableStateOf(List(cells.first().size) { 120f }) }
+    var widths by remember { mutableStateOf(original?.widths ?: List(cells.first().size) { 120f }) }
     var column by remember { mutableIntStateOf(0) }
     AlertDialog(onDismissRequest = dismiss, title = { Text(if (original == null) "Insert table" else "Edit table") },
         text = {
@@ -81,7 +84,7 @@ internal fun MarkdownTableDialog(body: TextFieldValue, dismiss: () -> Unit, save
         confirmButton = {
             TextButton(onClick = {
                 fun row(values: List<String>) = values.joinToString(" | ", "| ", " |") { it.replace("|", "\\|").replace("\n", " ") }
-                val markdown = (listOf(row(cells.first()), row(List(cells.first().size) { "---" })) + cells.drop(1).map(::row)).joinToString("\n")
+                val markdown = (listOf(row(cells.first()), row(widths.map { "-".repeat((it / 10).toInt().coerceIn(8,26)) })) + cells.drop(1).map(::row)).joinToString("\n")
                 val start = original?.start ?: body.selection.min
                 val end = original?.end ?: body.selection.max
                 val insert = if (original == null) "\n\n$markdown\n\n" else markdown
@@ -89,4 +92,53 @@ internal fun MarkdownTableDialog(body: TextFieldValue, dismiss: () -> Unit, save
                 if (result.length <= 250_000) save(TextFieldValue(result, TextRange(start + insert.length)))
             }) { Text("Done") }
         })
+}
+
+internal sealed interface PreviewPart {
+    data class Markdown(val value: String) : PreviewPart
+    data class Table(val cells: List<List<String>>, val widths: List<Float>) : PreviewPart
+}
+
+internal fun previewParts(markdown: String): List<PreviewPart> {
+    val result = mutableListOf<PreviewPart>()
+    val pending = mutableListOf<String>()
+    val lines = markdown.split('\n')
+    var i = 0
+    var offset = 0
+    var fenced = false
+    fun flush() {
+        if (pending.isNotEmpty()) { result.add(PreviewPart.Markdown(pending.joinToString("\n"))); pending.clear() }
+    }
+    while (i < lines.size) {
+        val line = lines[i]
+        if (line.startsWith("```")) fenced = !fenced
+        val table = if (!fenced && line.trim().startsWith("|") && line.trim().endsWith("|"))
+            selectedTable(TextFieldValue(markdown,TextRange(offset)))?.takeIf { it.start==offset } else null
+        if (table != null) {
+            flush(); result.add(PreviewPart.Table(table.cells,table.widths))
+            while (i < lines.size && offset <= table.end) { offset += lines[i].length+1; i++ }
+        } else {
+            pending.add(line); offset+=line.length+1; i++
+        }
+    }
+    flush()
+    return result
+}
+
+@Composable
+internal fun TablePreview(part: PreviewPart.Table) {
+    val border = MaterialTheme.colorScheme.outlineVariant
+    Column(Modifier.horizontalScroll(rememberScrollState())) {
+        part.cells.forEachIndexed { index,row ->
+            Row(Modifier.height(IntrinsicSize.Min)) {
+                row.forEachIndexed { col,value ->
+                    Box(Modifier.width(part.widths[col].dp).fillMaxHeight().defaultMinSize(minHeight=42.dp)
+                        .background(if(index==0) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)
+                        .border(0.5.dp,border).padding(8.dp)) {
+                        Text(value,fontWeight=if(index==0) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal)
+                    }
+                }
+            }
+        }
+    }
 }

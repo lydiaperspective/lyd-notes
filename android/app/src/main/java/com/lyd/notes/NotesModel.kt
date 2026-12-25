@@ -14,6 +14,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 enum class Screen { CONNECT, AUTH, NOTES, EDIT, SETTINGS }
 sealed interface NoteShortcut {
@@ -24,6 +26,8 @@ sealed interface NoteShortcut {
 class NotesModel(application: Application) : AndroidViewModel(application) {
     private val store = SessionStore(application)
     private val widgetStore = WidgetStore(application)
+    private val drafts = application.getSharedPreferences("editor_draft", android.content.Context.MODE_PRIVATE)
+    private var lastDraft: String? = null
     private val context = application
     var quickNoteEnabled by mutableStateOf(QuickNote.enabled(application))
         private set
@@ -46,6 +50,13 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         private set
     var notice by mutableStateOf("")
         private set
+    var syncing by mutableStateOf(false)
+        private set
+    var syncMessage by mutableStateOf("")
+        private set
+    var syncConflict by mutableStateOf(false)
+        private set
+    private var foreground = true
     var busy by mutableStateOf(false)
         private set
     var error by mutableStateOf("")
@@ -67,6 +78,104 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         QuickNote.restore(context)
         NoteWidgetProvider.renderAll(context)
         if (address.isNotBlank()) connect()
+        viewModelScope.launch {
+            while (isActive) {
+                delay(700)
+                if (foreground && screen == Screen.EDIT) persistDraft()
+                if (foreground && screen == Screen.EDIT && status?.liveSync == true && !busy && !syncing &&
+                    !syncConflict && kind == "text" && current?.locked != true && token != null) syncText()
+            }
+        }
+    }
+    fun setForeground(value: Boolean) {
+        foreground = value
+        if (!value) persistDraft()
+    }
+    private fun draftScope() = token?.let { "draft:$address:$it" }
+    private fun clearDraft() { lastDraft = null; drafts.edit().remove("value").apply() }
+    private fun persistDraft() {
+        if (screen != Screen.EDIT || current?.locked == true) return
+        if (!dirty) { if (lastDraft != null) clearDraft(); return }
+        val scope = draftScope() ?: return
+        val json = JSONObject().put("title",title).put("body",body.text).put("kind",kind)
+        current?.let { json.put("id",it.id).put("baseTitle",it.title).put("baseBody",it.body).put("version",it.version) }
+        val encoded = json.toString()
+        if (lastDraft == encoded) return
+        runCatching { drafts.edit().putString("value",store.seal(encoded,scope)).apply(); lastDraft = encoded }
+    }
+    private fun recoverDraft() {
+        val scope = draftScope() ?: return
+        val value = runCatching { JSONObject(store.open(drafts.getString("value",null) ?: return,scope)) }.getOrNull() ?: return
+        val id = value.optString("id")
+        val fresh = notes.find { it.id == id }
+        if (fresh?.locked == true) { clearDraft(); notice = "A previous draft belongs to a note locked on another device."; return }
+        val base = fresh?.copy(title=value.optString("baseTitle"),body=value.optString("baseBody"),version=value.optInt("version",fresh.version))
+        openInternal(base)
+        kind = value.optString("kind","text")
+        title = value.optString("title"); body = TextFieldValue(value.optString("body"))
+        // If the original was deleted, recover as a separate new draft instead of recreating its ID.
+        if (id.isNotBlank() && fresh == null) title = (title+" (recovered copy)").take(250)
+        notice = "Recovered your unsynced local draft."
+        persistDraft()
+    }
+    private suspend fun syncText() {
+        val base = current
+        val sentTitle = title
+        val sentBody = body.text
+        val editing = dirty
+        if (!editing && base == null) return
+        syncing = editing
+        if (editing) syncMessage = "Syncing…"
+        try {
+            val saved = if (editing) api().save(base,sentTitle,sentBody) else api().getNote(requireNotNull(base).id)
+            if (!editing && (screen != Screen.EDIT || current?.id != base?.id || current?.version != base?.version || busy)) return
+            if (saved.locked) { syncConflict = true; syncMessage = "Note was locked elsewhere. Save a copy or reopen."; return }
+            val rebasedTitle = mergeDraft(sentTitle,saved.title,title)
+            val rebasedBody = mergeDraft(sentBody,saved.body,body.text)
+            if (editing || saved.version != base?.version) {
+                notes = listOf(saved) + notes.filterNot { it.id == saved.id }
+                widgetStore.update(saved)
+            }
+            current = saved
+            if (rebasedTitle == null || rebasedBody == null) {
+                syncConflict = true
+                syncMessage = "Concurrent edits overlap. Your draft has been kept."
+            } else {
+                title = rebasedTitle
+                if (body.text != rebasedBody) {
+                    body = TextFieldValue(rebasedBody, remapSelection(body.text,rebasedBody,body.selection))
+                }
+                syncMessage = if (dirty) "Pending changes" else "Live · synced"
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: ApiException) {
+            if (!editing && (screen != Screen.EDIT || current?.id != base?.id || busy)) return
+            if (e.status == 423 && !dirty) {
+                closeEditorInternal()
+                try { notes = api().notes(); widgetStore.sync(notes) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { notes = notes.filterNot { it.id == base?.id } }
+                notice = "That note was locked on another device."
+                return
+            }
+            if (e.status in listOf(409,423,404,401)) {
+                syncConflict = true
+                syncMessage = e.message ?: "Sync stopped. Your draft has been kept."
+            } else syncMessage = "Sync unavailable · draft kept in editor"
+        } catch (_: Exception) { syncMessage = "Offline · draft kept in editor" }
+        finally { syncing = false; persistDraft(); processShortcut() }
+    }
+    fun saveConflictCopy() = task {
+        val saved = api().save(null,(title.ifBlank { "Untitled" } + " (conflict copy)").take(250), body.text, kind)
+        notes = listOf(saved) + notes.filterNot { it.id == saved.id }; widgetStore.update(saved)
+        openInternal(saved)
+    }
+    fun discardConflict() = task {
+        val id = current?.id
+        notes = api().notes(); widgetStore.sync(notes)
+        val latest = notes.find { it.id == id }
+        if (latest == null || latest.locked) { closeEditorInternal(); if (latest != null) unlockTarget = latest }
+        else openInternal(latest)
     }
 
     fun updateQuickNotePreference(enabled: Boolean) {
@@ -94,7 +203,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         if (!discard) pendingShortcut = null else processShortcut(force = true)
     }
     private fun processShortcut(force: Boolean = false) {
-        if (busy || user == null || token == null) return
+        if (busy || syncing || user == null || token == null) return
         val shortcut = pendingShortcut ?: return
         if (screen == Screen.EDIT && dirty && !force) {
             shortcutConfirmation = true
@@ -118,6 +227,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun clearSession() {
+        clearDraft()
         ReminderStore(context).clear()
         BiometricNoteAccess(context).clear()
         token = null
@@ -127,7 +237,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun task(action: suspend () -> Unit) {
-        if (busy) return
+        if (busy || syncing) return
         busy = true
         error = ""; notice = ""
         viewModelScope.launch {
@@ -189,6 +299,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         notes = api().notes()
         widgetStore.sync(notes)
         NoteWidgetProvider.renderAll(context)
+        recoverDraft()
     }
     fun switchAuth() {
         if (busy || status?.setupRequired != false || status?.registrationEnabled != true) return
@@ -252,12 +363,12 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         notice = "Restored ${result.getInt("imported")} notes; skipped ${result.getInt("skipped")} existing notes."
     }
     fun openCanvas() {
-        if (busy) return
+        if (busy || syncing) return
         openInternal(null)
         kind = "canvas"
     }
     fun open(note: Note?) {
-        if (busy) return
+        if (busy || syncing) return
         if (note?.locked == true) unlockTarget = note else openInternal(note)
     }
     fun cancelUnlock() { unlockTarget = null }
@@ -275,12 +386,14 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         notice = if (locked) "Note locked." else "Note lock removed."
     }
     private fun openInternal(note: Note?) {
+        clearDraft()
         closeGrant(note?.id)
         current = note; kind = note?.kind ?: "text"; title = note?.title.orEmpty(); body = TextFieldValue(note?.body.orEmpty())
+        syncConflict = false; syncMessage = ""
         preview = false; error = ""; screen = Screen.EDIT
     }
     fun closeEditor() {
-        if (busy) return
+        if (busy || syncing) return
         closeEditorInternal()
     }
     private fun closeGrant(next: String? = null) {
@@ -291,13 +404,17 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         }
     }
     private fun closeEditorInternal() {
+        clearDraft()
         closeGrant()
-        current = null; title = ""; body = TextFieldValue(""); error = ""; screen = Screen.NOTES
+        current = null; title = ""; body = TextFieldValue(""); error = ""; syncConflict = false; syncMessage = ""; screen = Screen.NOTES
     }
     fun save() = task {
+        if (syncConflict) return@task
         val saved = api().save(current, title, body.text, kind)
         notes = listOf(if (saved.locked) saved.copy(body = "") else saved) + notes.filterNot { it.id == saved.id }
         current = saved; title = saved.title
+        if (body.text != saved.body) body = TextFieldValue(saved.body, remapSelection(body.text,saved.body,body.selection))
+        clearDraft()
         widgetStore.update(saved)
     }
     fun delete() = task {

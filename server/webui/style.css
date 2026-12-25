@@ -5,3 +5,7 @@
 .note-photo { display: block; max-width: 100%; height: auto; border-radius: 8px; }
 
 .canvas-preview { width: 100%; max-height: 70vh; background: #fdfdf9; border-radius: 8px; }
+
+.table-scroll { max-width: 100%; overflow-x: auto; }
+.table-scroll table { border-collapse: collapse; table-layout: fixed; }
+.table-scroll th, .table-scroll td { padding: 8px; border: 1px solid #8888; overflow-wrap: anywhere; }

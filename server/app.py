@@ -146,6 +146,32 @@ def metadata(data, previous=None):
     return int(archived), int(pinned), json.dumps(tags, ensure_ascii=False), kind
 
 
+def merge_text(base, remote, local):
+    """Merge two non-overlapping contiguous edits; reject overlapping changes."""
+    if remote == base or local == remote:
+        return local
+    if local == base:
+        return remote
+    def change(value):
+        start = 0
+        while start < min(len(base), len(value)) and base[start] == value[start]:
+            start += 1
+        end = 0
+        while end < min(len(base),len(value))-start and base[-end-1] == value[-end-1]:
+            end += 1
+        return start, len(base)-end, value[start:len(value)-end]
+    a, b = change(remote), change(local)
+    if a[0] == a[1] == b[0] == b[1]:
+        return base[:a[0]] + a[2] + b[2] + base[a[0]:]
+    if a[0] < b[0] and a[1] <= b[0]:
+        first, second = a,b
+    elif b[0] < a[0] and b[1] <= a[0]:
+        first, second = b,a
+    else:
+        raise ApiError(409,"Concurrent edits overlap. Keep your local draft or reload the server note.")
+    return base[:first[0]]+first[2]+base[first[1]:second[0]]+second[2]+base[second[1]:]
+
+
 def validate_canvas(body, kind):
     if kind != "canvas" or not body:
         return
@@ -305,7 +331,7 @@ class Handler(BaseHTTPRequestHandler):
             with db() as con:
                 initialized = bool(con.execute("SELECT 1 FROM users LIMIT 1").fetchone())
             return self.reply(200, {"service": "lyd-notes", "api_version": 1,
-                                    "setup_required": not initialized, "registration_enabled": REGISTRATION})
+                                    "setup_required": not initialized, "registration_enabled": REGISTRATION, "live_sync": True})
         if method != "GET":
             check(self.headers.get("X-Lyd-Client") in ("android", "web"), 403, "Client header required.")
         if method == "POST" and path in ("/api/auth/setup", "/api/auth/register", "/api/auth/login"):
@@ -321,6 +347,12 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "GET" and path == "/api/notes":
                 rows = con.execute("SELECT * FROM notes WHERE user_id=? ORDER BY pinned DESC,updated_at DESC,id", (owner,))
                 result, status = {"notes": [note_json(row) for row in rows]}, 200
+            elif method == "GET" and re.fullmatch(r"/api/notes/[a-f0-9-]{36}", path):
+                id_ = path.rsplit("/",1)[-1]
+                row = con.execute("SELECT * FROM notes WHERE id=? AND user_id=?", (id_,owner)).fetchone()
+                check(row is not None,404,"Note not found.")
+                check(not row["locked"] or self.has_grant(con,id_),423,"Unlock this note first.")
+                result,status = note_json(row, unlocked=True),200
             elif method == "POST" and path == "/api/photos":
                 data = photo_data(self.payload().get("data"))
                 id_ = str(uuid.uuid4())
@@ -451,12 +483,19 @@ class Handler(BaseHTTPRequestHandler):
                 row = con.execute("SELECT * FROM notes WHERE id=? AND user_id=?", (id_, owner)).fetchone()
                 check(row is not None, 404, "Note not found.")
                 check(not row["locked"] or self.has_grant(con,id_), 423, "Unlock this note first.")
-                check(row["version"] == version, 409, "This note changed on another device. Copy your draft before refreshing.")
+                stale = row["version"] != version
+                merge = stale and method == "PUT" and row["kind"] == "text" and version < row["version"] and "base_body" in data and "base_title" in data and not any(k in data for k in ("archived","pinned","tags"))
+                check(not stale or merge, 409, "This note changed on another device. Copy your draft before refreshing.")
                 if method == "DELETE":
                     con.execute("DELETE FROM notes WHERE id=? AND user_id=?", (id_, owner))
                     result = {"ok": True}
                 else:
                     title, body = self.note_fields(data)
+                    if merge:
+                        base_title, base_body = self.note_fields({"title":data["base_title"],"body":data["base_body"]})
+                        title = merge_text(base_title,row["title"],title)
+                        body = merge_text(base_body,row["body"],body)
+                        self.note_fields({"title":title,"body":body})
                     flags = metadata(data, row)
                     validate_canvas(body, flags[-1])
                     con.execute("""UPDATE notes SET title=?,body=?,archived=?,pinned=?,tags=?,kind=?,version=version+1,updated_at=?

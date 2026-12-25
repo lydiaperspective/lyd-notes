@@ -193,6 +193,23 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.req(path+"/lock","POST",{"password":"my-test-password","locked":False,"version":2},token=first)[0],200)
         self.assertEqual(self.req("/api/notes",token=second)[1]["notes"][0]["body"],body)
 
+    def test_live_merge_nonoverlap_and_conflict(self):
+        first = self.auth("setup","admin")[1]["token"]
+        second = self.auth("login","admin")[1]["token"]
+        self.assertTrue(self.req("/api/status")[1]["live_sync"])
+        initial = {"title":"Test","body":"one two three"}
+        note = self.req("/api/notes","POST",initial,token=first)[1]
+        path="/api/notes/"+note["id"]
+        self.assertEqual(self.req(path,token=second)[1]["body"],initial["body"])
+        base={"base_title":initial["title"],"base_body":initial["body"],"version":1,"title":"Test"}
+        self.assertEqual(self.req(path,"PUT",{**base,"body":"ONE two three"},token=first)[0],200)
+        status, merged, _ = self.req(path,"PUT",{**base,"body":"one two THREE"},token=second)
+        self.assertEqual(status,200)
+        self.assertEqual(merged["body"],"ONE two THREE")
+        self.assertEqual(self.req(path,"PUT",{**base,"body":"FIRST two three"},token=second)[0],409)
+        self.assertEqual(self.req(path,token=first)[1]["body"],"ONE two THREE")
+        self.assertEqual(app.merge_text("ab","aXb","aYb"),"aXYb")
+
     def test_invalid_input(self):
         self.assertEqual(self.req("/api/auth/setup", "POST", {"username":"bad name","password":"short"})[0], 400)
         token = self.auth("setup", "admin")[1]["token"]
