@@ -3,6 +3,16 @@ package com.lyd.notes
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -12,35 +22,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-
-private data class TableData(val start: Int, val end: Int, val cells: List<List<String>>, val widths: List<Float>)
-
-private fun selectedTable(body: TextFieldValue): TableData? {
-    val text = body.text
-    val lines = text.split('\n')
-    var offset = 0
-    var lineIndex = 0
-    for ((index, line) in lines.withIndex()) {
-        if (body.selection.min <= offset + line.length) { lineIndex = index; break }
-        offset += line.length + 1
-    }
-    fun pipe(line: String) = line.trim().startsWith("|") && line.trim().endsWith("|")
-    if (!pipe(lines[lineIndex])) return null
-    var first = lineIndex; var last = lineIndex
-    while (first > 0 && pipe(lines[first - 1])) first--
-    while (last < lines.lastIndex && pipe(lines[last + 1])) last++
-    if (last - first < 1) return null
-    fun cells(line: String) = line.trim().removePrefix("|").removeSuffix("|")
-        .split(Regex("(?<!\\\\)\\|")).map { it.trim().replace("\\|", "|") }
-    val separator = cells(lines[first + 1])
-    if (!separator.all { it.matches(Regex(":?-{3,}:?")) }) return null
-    val rows = (listOf(lines[first]) + lines.subList(first + 2, last + 1)).map(::cells)
-    val count = rows.maxOf { it.size }
-    val start = lines.take(first).sumOf { it.length + 1 }
-    val end = lines.take(last + 1).sumOf { it.length + 1 } - 1
-    return TableData(start, end, rows.map { it + List(count - it.size) { "" } },
-        List(count) { i -> separator.getOrNull(i)?.count { it == '-' }?.let { if (it <= 3) 120f else (it*10f).coerceIn(80f,260f) } ?: 120f })
-}
 
 @Composable
 internal fun MarkdownTableDialog(body: TextFieldValue, dismiss: () -> Unit, save: (TextFieldValue) -> Unit) {
@@ -64,7 +45,7 @@ internal fun MarkdownTableDialog(body: TextFieldValue, dismiss: () -> Unit, save
                     TextButton(onClick = { column = (column - 1).coerceAtLeast(0) }, enabled = column > 0) { Text("Previous") }
                     TextButton(onClick = { column = (column + 1).coerceAtMost(widths.lastIndex) }, enabled = column < widths.lastIndex) { Text("Next") }
                 }
-                Slider(value = widths[column], onValueChange = { width -> widths = widths.mapIndexed { i, old -> if (i == column) width else old } }, valueRange = 80f..260f)
+                Slider(value = widths[column], onValueChange = { width -> widths = widths.mapIndexed { i, old -> if (i == column) width else old } }, valueRange = MIN_COLUMN_WIDTH..MAX_COLUMN_WIDTH)
                 Column(Modifier.horizontalScroll(rememberScrollState())) {
                     cells.forEachIndexed { rowIndex, row ->
                         Row {
@@ -83,8 +64,9 @@ internal fun MarkdownTableDialog(body: TextFieldValue, dismiss: () -> Unit, save
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
         confirmButton = {
             TextButton(onClick = {
-                fun row(values: List<String>) = values.joinToString(" | ", "| ", " |") { it.replace("|", "\\|").replace("\n", " ") }
-                val markdown = (listOf(row(cells.first()), row(widths.map { "-".repeat((it / 10).toInt().coerceIn(8,26)) })) + cells.drop(1).map(::row)).joinToString("\n")
+                val markdown = tableMarkdown(cells, widths.mapIndexed { index, width ->
+                    columnSeparator(original?.separators?.getOrNull(index) ?: "---", width)
+                })
                 val start = original?.start ?: body.selection.min
                 val end = original?.end ?: body.selection.max
                 val insert = if (original == null) "\n\n$markdown\n\n" else markdown
@@ -136,6 +118,93 @@ internal fun TablePreview(part: PreviewPart.Table) {
                         .background(if(index==0) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)
                         .border(0.5.dp,border).padding(8.dp)) {
                         Text(value,fontWeight=if(index==0) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A real, editable grid embedded in the note. The resize gesture is local until
+ * released, at which point the Markdown separator is updated once for live sync. */
+@Composable
+internal fun RichTable(
+    table: TableData,
+    enabled: Boolean,
+    onCellFocus: () -> Unit,
+    onCellChange: (Int, Int, String) -> Unit,
+    onResize: (Int, Float) -> Unit,
+    onAddRow: () -> Unit,
+    onAddColumn: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val latestWidths by rememberUpdatedState(table.widths)
+    val resize by rememberUpdatedState(onResize)
+    var draftWidths by remember { mutableStateOf<List<Float>?>(null) }
+    var dragging by remember { mutableIntStateOf(-1) }
+    val widths = draftWidths ?: table.widths
+    val border = colors.outlineVariant
+    Surface(color = colors.surface, shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, border), modifier = Modifier.fillMaxWidth()) {
+        Column {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onAddRow, enabled = enabled && table.cells.size < 50) { Text("+ Row") }
+                TextButton(onClick = onAddColumn, enabled = enabled && table.widths.size < 20) { Text("+ Column") }
+                Text("Drag column edges to resize", style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp))
+            }
+            HorizontalDivider(color = border)
+            Column(Modifier.horizontalScroll(rememberScrollState())) {
+                table.cells.forEachIndexed { row,cells ->
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        Box(Modifier.width(36.dp).fillMaxHeight().defaultMinSize(minHeight = 44.dp)
+                            .background(colors.surfaceVariant).border(0.5.dp,border), contentAlignment = Alignment.Center) {
+                            Text(if (row == 0) "#" else "$row", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        }
+                        cells.forEachIndexed { col,value -> key(row,col) {
+                            val width = widths.getOrElse(col) { 120f }
+                            Box(Modifier.width(width.dp).fillMaxHeight().defaultMinSize(minHeight = 44.dp)
+                                .background(if (row==0) colors.primaryContainer.copy(alpha=.55f) else colors.surface)
+                                .border(0.5.dp,border)) {
+                                BasicTextField(value, onValueChange = { text -> onCellChange(row,col,text) },
+                                    enabled = enabled, singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color=colors.onSurface,
+                                        fontWeight=if(row==0) FontWeight.SemiBold else FontWeight.Normal),
+                                    cursorBrush = SolidColor(colors.primary),
+                                    modifier = Modifier.fillMaxWidth().align(Alignment.CenterStart)
+                                        .padding(start=8.dp,end=if(row==0) 28.dp else 8.dp,top=10.dp,bottom=10.dp)
+                                        .onFocusChanged { if (it.isFocused) onCellFocus() })
+                                if (row == 0) {
+                                    Box(Modifier.align(Alignment.CenterEnd).width(26.dp).fillMaxHeight()
+                                        .background(if(dragging==col) colors.primary.copy(alpha=.22f) else colors.surfaceVariant.copy(alpha=.45f))
+                                        .semantics { contentDescription = "Drag to resize column ${col+1}" }
+                                        .pointerInput(col,enabled,density) {
+                                            if (enabled) detectHorizontalDragGestures(
+                                                onDragStart = {
+                                                    dragging = col
+                                                    draftWidths = latestWidths
+                                                },
+                                                onDragEnd = {
+                                                    val finalWidth = draftWidths?.getOrNull(col)
+                                                    draftWidths = null; dragging = -1
+                                                    if (finalWidth != null) resize(col,finalWidth)
+                                                },
+                                                onDragCancel = { draftWidths=null;dragging=-1 },
+                                                onHorizontalDrag = { change, amount ->
+                                                    change.consume()
+                                                    draftWidths = draftWidths?.mapIndexed { i,w ->
+                                                        if(i==col) (w+with(density) { amount.toDp().value }).coerceIn(MIN_COLUMN_WIDTH,MAX_COLUMN_WIDTH) else w
+                                                    }
+                                                }
+                                            )
+                                        }, contentAlignment = Alignment.Center) {
+                                        Text("⋮", color=colors.primary, fontWeight=FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        } }
                     }
                 }
             }

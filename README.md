@@ -152,3 +152,10 @@ Type three backticks followed by a space at the beginning of a prose line, or ch
 ### Inline formatting fix (v0.4.1)
 
 In the Android rich editor, inline code, bold, italic, strike and link-label pairs stay intact when typing spaces. Enter closes the span before the line break and, when splitting existing formatted text, preserves the formatting of the remaining text on the next line. Edge spaces in emphasis are kept outside the closing marker until the next word is typed so notes remain valid Markdown while syncing. Empty pairs are removed when leaving with Enter or backspacing. The raw Markdown source editor is intentionally unchanged.
+
+## Rich document improvements (Android v0.5.0)
+
+- App-attached photos render in place instead of exposing their Markdown URLs. Tap to view, or long-press and confirm to remove that photo reference. The shared JPEG is retained because another note or backup may still reference it. Unavailable photos show a retry placeholder.
+- Enter continues bullet lists, numbered lists and checklists (new tasks are unchecked). Press Enter on an empty item to return to a regular paragraph. Fenced code and raw Markdown source remain literal.
+- Pipe tables appear as editable spreadsheet-style grids in the rich editor. Tap cells to edit, add rows/columns, and drag the right edge of a column header to resize it. Widths are saved as ordinary Markdown separator dash counts, in 10 dp increments (80–480 dp); other clients may render these widths differently. No schema migration is required.
+- Tap a linked note's label in rich text or read mode to open it. If autosaving, navigation waits; when unsaved changes need explicit action, the app offers to save before opening instead of discarding them.

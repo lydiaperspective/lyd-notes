@@ -29,7 +29,7 @@ internal fun inlinePairs(line: String, offset: Int = 0): List<InlinePair> =
 
 private fun pairAt(value: TextFieldValue): InlinePair? {
     val cursor = value.selection.min
-    if (documentBlocks(value.text).any { it is DocumentBlock.Code && cursor in it.start until it.end }) return null
+    if (documentBlocks(value.text).any { it !is DocumentBlock.Prose && cursor in it.start until it.end }) return null
     val start = value.text.lastIndexOf('\n', cursor - 1) + 1
     val end = value.text.indexOf('\n', cursor).let { if (it < 0) value.text.length else it }
     if (value.selection.max > end) return null
@@ -74,6 +74,13 @@ internal class InlineMarkdownInput {
     fun reset() { pending = null }
 
     fun edit(previous: TextFieldValue, next: TextFieldValue): TextFieldValue {
+        val repaired = editInline(previous, next)
+        val continued = continueListOnEnter(previous, next, repaired)
+        if (continued != repaired) pending = null
+        return continued
+    }
+
+    private fun editInline(previous: TextFieldValue, next: TextFieldValue): TextFieldValue {
         val parked = pending?.takeIf {
             it.expected.text == previous.text && it.expected.selection == previous.selection
         }
