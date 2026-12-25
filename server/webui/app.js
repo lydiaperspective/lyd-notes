@@ -393,7 +393,11 @@ async function liveSync(){
     $("save-state").textContent=dirty?"Pending changes":"Live · synced";
     if(preview)renderPreview();
   }catch(e){
-    if([409,423,404,401].includes(e.status)){stopLive("Sync stopped: "+e.message);}
+    if(e.status===423&&!dirty){
+      select(null,true);
+      try{notes=(await api("/notes")).notes;renderList();}catch(_){notes=notes.filter(n=>n.id!==base.id);renderList();}
+      $("workspace-message").textContent="This note was locked on another device.";
+    } else if([409,423,404,401].includes(e.status)){stopLive("Sync stopped: "+e.message);}
     else $("save-state").textContent="Offline · draft kept in editor";
   }finally{syncing=false;}
 }

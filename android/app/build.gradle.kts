@@ -16,8 +16,8 @@ android {
         applicationId = "com.lyd.notes"
         minSdk = 26
         targetSdk = 35
-        versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toInt() ?: 1002
-        versionName = providers.gradleProperty("releaseVersionName").orNull ?: "0.1.2"
+        versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toInt() ?: 2000
+        versionName = providers.gradleProperty("releaseVersionName").orNull ?: "0.2.0"
     }
     signingConfigs {
         if (signingReady) create("release") {
