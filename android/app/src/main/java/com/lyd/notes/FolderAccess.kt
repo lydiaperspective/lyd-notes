@@ -5,7 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.ByteArrayOutputStream
 
-internal data class FolderEntry(val key: String, val name: String, val directory: Boolean, val modified: Long)
+internal data class FolderEntry(val key: String, val name: String, val directory: Boolean, val modified: Long, val size: Long = -1L)
 internal interface FolderAccess {
     val root: String
     fun children(parent: String): List<FolderEntry>
@@ -22,7 +22,7 @@ internal class SafFolderAccess(context: Context, private val tree: Uri) : Folder
     private fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree,id)
     private val projection = arrayOf(
         DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-        DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_LAST_MODIFIED, DocumentsContract.Document.COLUMN_SIZE
     )
     init {
         require(resolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission && it.isWritePermission }) {
@@ -34,7 +34,7 @@ internal class SafFolderAccess(context: Context, private val tree: Uri) : Folder
         resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree,parent),projection,null,null,null)?.use { cursor ->
             while (cursor.moveToNext()) {
                 results.add(FolderEntry(cursor.getString(0),cursor.getString(1),
-                    cursor.getString(2)==DocumentsContract.Document.MIME_TYPE_DIR,cursor.getLong(3)))
+                    cursor.getString(2)==DocumentsContract.Document.MIME_TYPE_DIR,cursor.getLong(3),cursor.getLong(4)))
             }
         } ?: error("Could not read the selected folder.")
         return results
@@ -43,7 +43,7 @@ internal class SafFolderAccess(context: Context, private val tree: Uri) : Folder
         val newUri = DocumentsContract.createDocument(resolver,uri(parent),mime,name) ?: error("Unable to create $name.")
         val entry = resolver.query(newUri,projection,null,null,null)?.use { cursor ->
             if (cursor.moveToFirst()) FolderEntry(cursor.getString(0),cursor.getString(1),
-                cursor.getString(2)==DocumentsContract.Document.MIME_TYPE_DIR,cursor.getLong(3)) else null
+                cursor.getString(2)==DocumentsContract.Document.MIME_TYPE_DIR,cursor.getLong(3),cursor.getLong(4)) else null
         } ?: error("Unable to read newly created file.")
         if (entry.name != name) {
             runCatching { delete(entry) }

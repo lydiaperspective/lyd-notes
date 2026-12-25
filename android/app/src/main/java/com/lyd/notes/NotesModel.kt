@@ -85,6 +85,9 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         if (isLocal) openLocal() else if (address.isNotBlank()) connect()
         viewModelScope.launch {
             var lastFolderRefresh=0L
+            var lastFullFolderScan=0L
+            var folderRevision: List<FolderEntry>?=null
+            var scannedFolder: String?=null
             while (isActive) {
                 delay(700)
                 if (foreground && screen == Screen.EDIT) persistDraft()
@@ -95,9 +98,14 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
                     lastFolderRefresh=android.os.SystemClock.elapsedRealtime()
                     val selectedFolder=localFolder
                     try {
-                        val fresh=api().notes()
-                        if (screen==Screen.NOTES && !busy && localFolder==selectedFolder && notes!=fresh) {
-                            notes=fresh;widgetStore.sync(fresh)
+                        val local=api() as LocalNotesSource
+                        val revision=local.revision()
+                        if (revision!=folderRevision || scannedFolder!=selectedFolder || lastFolderRefresh-lastFullFolderScan>15000L) {
+                            val fresh=local.notes()
+                            if (screen==Screen.NOTES && !busy && localFolder==selectedFolder) {
+                                if (notes!=fresh) { notes=fresh;widgetStore.sync(fresh) }
+                                folderRevision=revision;scannedFolder=selectedFolder;lastFullFolderScan=lastFolderRefresh
+                            }
                         }
                     } catch(e: CancellationException) { throw e }
                     catch(e: Exception) { if (screen==Screen.NOTES) error=e.message ?: "Folder unavailable. Select it again." }
@@ -143,7 +151,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         val editing = dirty
         if (!editing && base == null) return
         syncing = editing
-        if (editing) syncMessage = "Syncing…"
+        if (editing) syncMessage = if(isLocal) "Saving to folder…" else "Syncing…"
         try {
             val saved = if (editing) api().save(base,sentTitle,sentBody) else api().getNote(requireNotNull(base).id)
             if (!editing && (screen != Screen.EDIT || current?.id != base?.id || current?.version != base?.version || busy)) return
@@ -163,7 +171,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
                 if (body.text != rebasedBody) {
                     body = TextFieldValue(rebasedBody, remapSelection(body.text,rebasedBody,body.selection))
                 }
-                syncMessage = if (dirty) "Pending changes" else "Live · synced"
+                syncMessage = if (dirty) "Pending changes" else if(isLocal) "Saved to folder" else "Live · synced"
             }
         } catch (e: CancellationException) { throw e }
         catch (e: ApiException) {
@@ -179,8 +187,8 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
             if (e.status in listOf(409,423,404,401)) {
                 syncConflict = true
                 syncMessage = e.message ?: "Sync stopped. Your draft has been kept."
-            } else syncMessage = "Sync unavailable · draft kept in editor"
-        } catch (_: Exception) { syncMessage = "Offline · draft kept in editor" }
+            } else syncMessage = if(isLocal) "Folder unavailable · draft kept in editor" else "Sync unavailable · draft kept in editor"
+        } catch (_: Exception) { syncMessage = if(isLocal) "Folder save unavailable · draft kept in editor" else "Offline · draft kept in editor" }
         finally { syncing = false; persistDraft(); processShortcut() }
     }
     fun saveConflictCopy() = task {

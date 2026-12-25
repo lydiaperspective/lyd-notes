@@ -281,6 +281,8 @@ private fun NotesList(model: NotesModel) {
             Button(onClick = { model.open(null) }, enabled = !model.busy) { Text("+ Note") }
             TextButton(onClick = model::openCanvas, enabled = !model.busy) { Text("+ Canvas") }
         }
+        Text(if(model.isLocal) "Local folder · external sync" else "Server workspace",
+            style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = !archived, onClick = { archived = false }, label = { Text("Notes") })
             FilterChip(selected = archived, onClick = { archived = true }, label = { Text("Archive") })
@@ -444,7 +446,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
             label = { Text("Title") }, placeholder = { Text("Untitled note") }, singleLine = true,
             modifier = Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (model.syncMessage.isNotBlank()) model.syncMessage else if (model.dirty) "Unsaved changes" else if (model.current == null) "New draft" else "Synced",
+            Text(if (model.syncMessage.isNotBlank()) model.syncMessage else if (model.dirty) "Unsaved changes" else if (model.current == null) "New draft" else if(model.isLocal) "Saved to folder" else "Synced",
                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = { model.preview = !model.preview }, enabled = !model.busy) {
                 Text(if (model.preview) "Edit" else "Preview")
@@ -518,7 +520,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                 Text("Delete", color = MaterialTheme.colorScheme.error)
             }
             Spacer(Modifier.weight(1f))
-            Button(onClick = model::save, enabled = !model.busy && !model.syncing && !model.syncConflict) { Text("Save & sync") }
+            Button(onClick = model::save, enabled = !model.busy && !model.syncing && !model.syncConflict) { Text(if(model.isLocal) "Save to folder" else "Save & sync") }
         }
     }
     if (linkPicker) AlertDialog(onDismissRequest = { linkPicker = false }, title = { Text("Link to a note") },
@@ -601,7 +603,7 @@ private fun NotesSettings(model: NotesModel, onLogout: () -> Unit, onChangeStora
         } else {
             Text(model.user?.username.orEmpty(), style = MaterialTheme.typography.titleMedium)
             Text(model.address, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("To switch to a local folder, export a backup first, then sign out and choose local storage.")
+            Text("To move your notes to a local folder, export a backup, change storage, and restore the backup.")
         }
         OutlinedButton(onClick = onChangeStorage, enabled = !model.busy) { Text("Change storage") }
         if (!model.isLocal) OutlinedButton(onClick = onLogout, enabled = !model.busy) { Text("Sign out") }

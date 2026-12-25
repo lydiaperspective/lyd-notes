@@ -35,6 +35,7 @@ internal class LocalNotesSource(private val folder: FolderAccess) : NotesSource 
         require(note.kind in listOf("text","canvas") && !note.locked) { "Unsupported local note type." }
         require(note.tags.size<=50 && note.tags.all { it.isNotBlank() && it.length<=64 }) { "Use up to 50 tags of 64 characters each." }
     }
+    suspend fun revision(): List<FolderEntry> = io { entries().sortedBy { it.key } }
     override suspend fun notes(): List<Note> = io { list() }
     override suspend fun getNote(id: String): Note = io { read(id,entry(id)) }
 
@@ -164,9 +165,12 @@ internal class LocalNotesSource(private val folder: FolderAccess) : NotesSource 
                 .put("locked",false).put("local_name",note.localName))
         }
         val photos=JSONArray()
+        var estimatedBytes=array.toString().toByteArray().size
         photoDirectory(false)?.let { dir ->
             for(doc in folder.children(dir.key).filter { !it.directory && it.name.endsWith(".jpg") && NOTE_ID.matches(it.name.removeSuffix(".jpg")) }) {
                 val bytes=folder.read(doc,1_000_000)
+                estimatedBytes += bytes.size*4/3+100
+                require(estimatedBytes<=MAX_BACKUP_BYTES) { "Backup exceeds 32 MB." }
                 photos.put(JSONObject().put("id",doc.name.removeSuffix(".jpg")).put("data",Base64.getEncoder().encodeToString(bytes)))
             }
         }
