@@ -20,8 +20,7 @@ internal fun markdownShortcut(previous: TextFieldValue, next: TextFieldValue): T
     val cursor = next.selection.start
     val lineStart = next.text.lastIndexOf('\n', cursor - 1) + 1
     val prefix = next.text.substring(lineStart, cursor)
-    val beforeLine = next.text.substring(0,lineStart)
-    val insideFence = beforeLine.lineSequence().count { it.startsWith("```") } % 2 != 0
+    val insideFence = documentBlocks(next.text).any { it is DocumentBlock.Code && cursor in it.contentStart..it.contentEnd }
     if (!insideFence && prefix == "``` " && next.text.length == previous.text.length + 1) {
         val replacement = "```\n\n```" + if (cursor < next.text.length && next.text[cursor] != '\n') "\n" else ""
         return TextFieldValue(next.text.replaceRange(lineStart, cursor, replacement), TextRange(lineStart + 4))
@@ -49,7 +48,7 @@ internal fun markdownShortcut(previous: TextFieldValue, next: TextFieldValue): T
     }
     // An empty formatted heading keeps its Markdown prefix until backspace removes the space.
     if (previous.selection.collapsed && previous.text.length == next.text.length + 1 &&
-        previous.selection.start == cursor + 1 && prefix.matches(Regex("#{1,6}")) &&
+        previous.selection.start == cursor + 1 && prefix.matches(Regex("(?:#{1,6}|[-+*](?: \\[([ xX])\\])?|[0-9]+[.)]|>)")) &&
         previous.text.getOrNull(cursor) == ' ' &&
         (next.text.getOrNull(cursor) == null || next.text.getOrNull(cursor) == '\n')) {
         return TextFieldValue(next.text.removeRange(lineStart, cursor), TextRange(lineStart))
@@ -126,4 +125,19 @@ internal object MarkdownVisualTransformation : VisualTransformation {
             override fun transformedToOriginal(offset: Int) = reverse[offset]
         })
     }
+}
+
+/** Change the paragraph at the cursor instead of inserting a second paragraph mid-line. */
+internal fun paragraphStyle(body: TextFieldValue, marker: String): TextFieldValue {
+    val start = body.text.lastIndexOf('\n', body.selection.min - 1) + 1
+    val end = body.text.indexOf('\n', start).let { if (it < 0) body.text.length else it }
+    val line = body.text.substring(start, end)
+    val existing = Regex("^(?:#{1,6} |[-+*] (?:\\[([ xX])\\] )?|[0-9]+[.)] |> )").find(line)?.value.orEmpty()
+    val replacement = marker + line.removePrefix(existing)
+    val updated = body.text.replaceRange(start, end, replacement)
+    fun move(offset: Int): Int = when {
+        offset <= start + existing.length -> start + marker.length
+        else -> offset + marker.length - existing.length
+    }
+    return TextFieldValue(updated, TextRange(move(body.selection.start), move(body.selection.end)))
 }

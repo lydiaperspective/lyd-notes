@@ -205,9 +205,7 @@ internal fun NoteDocument(model: NotesModel, focusToken: Int, requestFocus: () -
                     if (next.text.length <= 250_000) model.body = next
                 }
                 fun indent(spaces: Int) {
-                    val start = field.selection.min
-                    val end = field.selection.max
-                    apply(TextFieldValue(field.text.replaceRange(start, end, " ".repeat(spaces)), TextRange(start + spaces)))
+                    apply(indentCode(field, spaces))
                     requestFocus()
                 }
                 var tabSpaces by rememberSaveable { mutableIntStateOf(2) }

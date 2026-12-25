@@ -517,6 +517,10 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
     val wordCount = remember(model.body.text) { Regex("\\S+").findAll(model.body.text).count() }
     fun focusBody() { focusToken++ }
     fun format(before: String, after: String = "") { model.format(before, after); focusBody() }
+    fun paragraph(marker: String) {
+        val next = paragraphStyle(model.body, marker)
+        if (next.text.length <= 250_000) { model.body = next; focusBody() }
+    }
     fun follow(note: Note) { if (model.dirty) targetLink = note else model.open(note) }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 12.dp),
@@ -636,14 +640,15 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                     Box {
                         TextButton(onClick = { paragraphMenu = true }, enabled = canFormat) { Text("Style ▾") }
                         DropdownMenu(expanded = paragraphMenu, onDismissRequest = { paragraphMenu = false }) {
+                            DropdownMenuItem(text = { Text("Paragraph") }, onClick = { paragraphMenu = false; paragraph("") })
                             (1..6).forEach { level ->
                                 DropdownMenuItem(text = { Text("Heading $level") }, onClick = {
-                                    paragraphMenu = false; format("#".repeat(level) + " ")
+                                    paragraphMenu = false; paragraph("#".repeat(level) + " ")
                                 })
                             }
-                            DropdownMenuItem(text = { Text("Bullet list") }, onClick = { paragraphMenu = false; format("- ") })
-                            DropdownMenuItem(text = { Text("Numbered list") }, onClick = { paragraphMenu = false; format("1. ") })
-                            DropdownMenuItem(text = { Text("Quote") }, onClick = { paragraphMenu = false; format("> ") })
+                            DropdownMenuItem(text = { Text("Bullet list") }, onClick = { paragraphMenu = false; paragraph("- ") })
+                            DropdownMenuItem(text = { Text("Numbered list") }, onClick = { paragraphMenu = false; paragraph("1. ") })
+                            DropdownMenuItem(text = { Text("Quote") }, onClick = { paragraphMenu = false; paragraph("> ") })
                         }
                     }
                     TextButton(onClick = { sourceMode = !sourceMode }, enabled = !model.busy) {

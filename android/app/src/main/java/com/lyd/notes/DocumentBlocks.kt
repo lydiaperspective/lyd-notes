@@ -105,8 +105,9 @@ internal fun setCodeLanguage(body: TextFieldValue, block: DocumentBlock.Code, la
     val prefix = line.substringBefore(block.marker)
     val header = prefix + block.marker + safe + if (line.endsWith("\r")) "\r" else ""
     val updated = body.text.replaceRange(block.start, block.openerEnd, header)
-    val cursor = block.contentStart + header.length - line.length
-    return TextFieldValue(updated, TextRange(cursor))
+    val delta = header.length - line.length
+    fun adjusted(offset: Int) = if (offset in block.contentStart..block.contentEnd) offset + delta else block.contentStart + delta
+    return TextFieldValue(updated, TextRange(adjusted(body.selection.start), adjusted(body.selection.end)))
 }
 
 internal fun exitCodeBlock(body: TextFieldValue, block: DocumentBlock.Code): TextFieldValue {
@@ -117,4 +118,22 @@ internal fun exitCodeBlock(body: TextFieldValue, block: DocumentBlock.Code): Tex
         else -> "\n\n"
     }
     return TextFieldValue(body.text.replaceRange(block.end, block.end, insert), TextRange(block.end + 2))
+}
+
+/** Indent at the caret, or indent selected lines without deleting the selected code. */
+internal fun indentCode(value: TextFieldValue, spaces: Int): TextFieldValue {
+    val indent = " ".repeat(spaces.coerceIn(1, 8))
+    val start = value.selection.min
+    val end = value.selection.max
+    if (start == end) return TextFieldValue(value.text.replaceRange(start, end, indent), TextRange(start + indent.length))
+    val positions = mutableListOf(value.text.lastIndexOf('\n', start - 1) + 1)
+    var next = value.text.indexOf('\n', start)
+    while (next >= 0 && next + 1 < end) {
+        positions += next + 1
+        next = value.text.indexOf('\n', next + 1)
+    }
+    val text = StringBuilder(value.text)
+    positions.asReversed().forEach { text.insert(it, indent) }
+    fun move(offset: Int) = offset + positions.count { it <= offset } * indent.length
+    return TextFieldValue(text.toString(), TextRange(move(value.selection.start), move(value.selection.end)))
 }

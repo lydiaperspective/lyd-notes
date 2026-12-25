@@ -59,6 +59,13 @@ class DocumentBlocksTest {
         assertEquals(2, blockAt(documentBlocks(result.text), result.selection.start))
     }
 
+    @Test fun indentSelectionDoesNotReplaceCode() {
+        val code = TextFieldValue("one\ntwo\nthree", TextRange(1,7))
+        val indented = indentCode(code, 2)
+        assertEquals("  one\n  two\nthree", indented.text)
+        assertEquals(TextRange(3,11), indented.selection)
+    }
+
     @Test fun incompleteFenceStaysInSource() {
         val raw = "Before\n```sh\nunfinished"
         assertEquals(listOf(DocumentBlock.Prose(0, raw.length)), documentBlocks(raw))
