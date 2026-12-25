@@ -20,6 +20,20 @@ class MarkdownEditingTest {
         assertEquals(0, result.selection.start)
     }
 
+    @Test fun paragraphStyleReplacesExistingMarkerAtCursor() {
+        val body = TextFieldValue("First\n## Heading\nLast", TextRange(12))
+        val formatted = paragraphStyle(body, "# ")
+        assertEquals("First\n# Heading\nLast", formatted.text)
+        assertEquals(11, formatted.selection.start)
+        assertEquals("First\nHeading\nLast", paragraphStyle(formatted, "").text)
+    }
+
+    @Test fun richDisplayHidesEmphasisAndRendersBullet() {
+        val result = MarkdownVisualTransformation.filter(AnnotatedString("- **Bold** and _italic_"))
+        assertEquals("• Bold and italic", result.text.text)
+        assertTrue(result.text.spanStyles.size >= 2)
+    }
+
     @Test fun separateLiveEditsMergeAndOverlapIsRejected() {
         assertEquals("ONE two THREE", mergeDraft("one two three","ONE two three","one two THREE"))
         assertNull(mergeDraft("one two three","ONE two three","FIRST two three"))

@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -73,6 +74,8 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         private set
     var title by mutableStateOf("")
     var body by mutableStateOf(TextFieldValue(""))
+    var editorGeneration by mutableIntStateOf(0)
+        private set
     var preview by mutableStateOf(false)
     val dirty get() = title != current?.title.orEmpty() || body.text != current?.body.orEmpty()
     private var token: String? = store.token()
@@ -458,6 +461,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         notice = if (locked) "Note locked." else "Note lock removed."
     }
     private fun openInternal(note: Note?) {
+        editorGeneration++
         clearDraft()
         closeGrant(note?.id)
         current = note; kind = note?.kind ?: "text"; title = note?.title.orEmpty(); body = TextFieldValue(note?.body.orEmpty())

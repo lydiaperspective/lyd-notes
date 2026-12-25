@@ -202,6 +202,16 @@ $("logout").onclick = async () => {
 const formats = {bold:["**","**"],italic:["_","_"],strike:["~~","~~"],heading:["# ",""],list:["- ",""],number:["1. ",""],task:["- [ ] ",""],quote:["> ",""],code:["`","`"],link:["[","](https://)"]};
 function format(key) {
   if(busy || !selected || preview) return;
+  if (key === "codeblock") {
+    const input = $("body"), start = input.selectionStart, end = input.selectionEnd;
+    const code = input.value.slice(start,end);
+    const fence = "`".repeat(Math.max(3, ...Array.from(code.matchAll(/`+/g), m=>m[0].length+1)));
+    const prefix = start>0 && input.value[start-1]!=="\n" ? "\n\n" : "";
+    const suffix = input.value[end] === "\n" ? "" : "\n";
+    input.setRangeText(prefix+fence+"\n"+code+"\n"+fence+suffix,start,end,"end");
+    const cursor = start+prefix.length+fence.length+1;
+    input.setSelectionRange(cursor,cursor+code.length); input.focus(); markDirty(); return;
+  }
   const input = $("body"), start=input.selectionStart,end=input.selectionEnd, [before,after]=formats[key];
   const prefix = after === "" && start>0 && input.value[start-1] !== "\n" ? "\n" + before : before;
   input.setRangeText(prefix+input.value.slice(start,end)+after,start,end,"select");
@@ -306,13 +316,46 @@ function renderPreview() {
     } catch(e) { target.textContent = "Canvas could not be displayed."; }
     return;
   }
-  let inFence=false;
-  const lines=$("body").value.split("\n");
+  const lines=$("body").value.split(/\r?\n/);
+  function codeCard(language, code) {
+    const card = document.createElement("section"); card.className = "code-card";
+    const toolbar = document.createElement("div"); toolbar.className = "code-card-toolbar";
+    const label = document.createElement("span"); label.textContent = language || "Plain text";
+    const copy = document.createElement("button"); copy.type="button"; copy.textContent="Copy code";
+    const pre = document.createElement("pre"), content = document.createElement("code");
+    content.textContent=code; pre.append(content);
+    copy.onclick=async()=>{
+      try {
+        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(code);
+        else {
+          const range=document.createRange();range.selectNodeContents(content);
+          const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+          if(!document.execCommand("copy")) { copy.textContent="Selected · copy manually";return; }
+          selection.removeAllRanges();
+        }
+        copy.textContent="Copied";
+        setTimeout(()=>{copy.textContent="Copy code";},1500);
+      } catch (_) {
+        const range=document.createRange();range.selectNodeContents(content);
+        const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+        copy.textContent="Selected · copy manually";
+      }
+    };
+    toolbar.append(label,copy);card.append(toolbar,pre);target.append(card);
+  }
   const pipeCells=line=>line.trim().slice(1,-1).split(/(?<!\\)\|/).map(s=>s.trim().replace(/\\\|/g,"|"));
   const tableLine=line=>line?.trim().startsWith("|")&&line.trim().endsWith("|");
   for(let index=0;index<lines.length;index++) {
     let line=lines[index];
-    if(!inFence&&tableLine(line)&&tableLine(lines[index+1])&&pipeCells(lines[index+1]).every(c=>/^:?-{3,}:?$/.test(c))){
+    const fence=line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if(fence && !(fence[1].startsWith("`") && fence[2].includes("`"))) {
+      const closing=new RegExp("^ {0,3}"+fence[1][0]+"{"+fence[1].length+",}[ \t]*$");
+      const code=[];
+      while(index+1<lines.length && !closing.test(lines[index+1])) code.push(lines[++index]);
+      if(index+1<lines.length) index++;
+      codeCard(fence[2].trim(),code.join("\n"));continue;
+    }
+    if(tableLine(line)&&tableLine(lines[index+1])&&pipeCells(lines[index+1]).every(c=>/^:?-{3,}:?$/.test(c))){
       const headers=pipeCells(line), widths=pipeCells(lines[++index]);
       const wrapper=document.createElement("div");wrapper.className="table-scroll";
       const table=document.createElement("table");const cols=document.createElement("colgroup");
@@ -325,15 +368,13 @@ function renderPreview() {
       }
       wrapper.append(table);target.append(wrapper);continue;
     }
-    if(line.startsWith("```")) {inFence=!inFence;continue;}
     let tag="div"; const heading=line.match(/^(#{1,6}) /);
-    if(inFence) tag="code";
-    else if(heading) {tag="h"+heading[1].length;line=line.slice(heading[0].length);}
+    if(heading) {tag="h"+heading[1].length;line=line.slice(heading[0].length);}
     else if(line.startsWith("> ")) {tag="blockquote";line=line.slice(2);}
     else if(line.startsWith("- [ ] ")) line="☐ "+line.slice(6);
     else if(line.startsWith("- [x] ")) line="☑ "+line.slice(6);
     else if(line.startsWith("- ")) line="• "+line.slice(2);
-    const element=document.createElement(tag); if(inFence) element.textContent=line+"\n";else inline(element,line); target.append(element);
+    const element=document.createElement(tag); inline(element,line); target.append(element);
   }
 }
 $("preview-toggle").onclick = () => {

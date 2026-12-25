@@ -18,14 +18,13 @@ import androidx.compose.ui.unit.sp
 internal fun markdownShortcut(previous: TextFieldValue, next: TextFieldValue): TextFieldValue {
     if (next.composition != null || !next.selection.collapsed) return next
     val cursor = next.selection.start
-    val lineStart = next.text.lastIndexOf('\n', (cursor - 1).coerceAtLeast(-1)) + 1
+    val lineStart = next.text.lastIndexOf('\n', cursor - 1) + 1
     val prefix = next.text.substring(lineStart, cursor)
-    if (prefix == "``` " && next.text.length == previous.text.length + 1) {
-        val replacement = "```\n\n```"
+    val insideFence = documentBlocks(next.text).any { it is DocumentBlock.Code && cursor in it.contentStart..it.contentEnd }
+    if (!insideFence && prefix == "``` " && next.text.length == previous.text.length + 1) {
+        val replacement = "```\n\n```" + if (cursor < next.text.length && next.text[cursor] != '\n') "\n" else ""
         return TextFieldValue(next.text.replaceRange(lineStart, cursor, replacement), TextRange(lineStart + 4))
     }
-    val beforeLine = next.text.substring(0,lineStart)
-    val insideFence = beforeLine.lineSequence().count { it.startsWith("```") } % 2 != 0
     if (!insideFence && next.text.length == previous.text.length + 1 && prefix.endsWith(" ")) {
         for (marker in listOf("**", "~~", "_", "`")) {
             val opening = prefix.dropLast(1)
@@ -49,7 +48,7 @@ internal fun markdownShortcut(previous: TextFieldValue, next: TextFieldValue): T
     }
     // An empty formatted heading keeps its Markdown prefix until backspace removes the space.
     if (previous.selection.collapsed && previous.text.length == next.text.length + 1 &&
-        previous.selection.start == cursor + 1 && prefix.matches(Regex("#{1,6}")) &&
+        previous.selection.start == cursor + 1 && prefix.matches(Regex("(?:#{1,6}|[-+*](?: \\[([ xX])\\])?|[0-9]+[.)]|>)")) &&
         previous.text.getOrNull(cursor) == ' ' &&
         (next.text.getOrNull(cursor) == null || next.text.getOrNull(cursor) == '\n')) {
         return TextFieldValue(next.text.removeRange(lineStart, cursor), TextRange(lineStart))
@@ -61,6 +60,7 @@ internal object MarkdownVisualTransformation : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
         val hidden = BooleanArray(raw.length)
+        val replacements = mutableMapOf<Int, Char>()
         val styles = mutableListOf<Triple<Int, Int, SpanStyle>>()
         var start = 0
         var fenced = false
@@ -80,6 +80,16 @@ internal object MarkdownVisualTransformation : VisualTransformation {
                     styles.add(Triple(start + prefix, end, SpanStyle(fontWeight = FontWeight.Bold,
                         fontSize = (30 - (prefix - 2) * 2).coerceAtLeast(18).sp)))
                 }
+                if (heading == null) {
+                    val listMarker = Regex("^([-+*]) (?:\\[([ xX])\\] )?").find(line)
+                    if (listMarker != null) {
+                        replacements[start] = when (listMarker.groupValues[2]) { " " -> '☐'; "x", "X" -> '☑'; else -> '•' }
+                        // Keep the final space visible and remove only the extra task markers.
+                        for (i in start + 1 until start + listMarker.value.length - 1) hidden[i] = true
+                    }
+                    val quote = Regex("^> ").find(line)
+                    if (quote != null) replacements[start] = '│'
+                }
                 val inline = Regex("(\\*\\*[^*]+\\*\\*|~~[^~]+~~|_[^_]+_|`[^`]+`)")
                 inline.findAll(line).forEach { match ->
                     val style = when {
@@ -88,7 +98,12 @@ internal object MarkdownVisualTransformation : VisualTransformation {
                         match.value.startsWith("_") -> SpanStyle(fontStyle = FontStyle.Italic)
                         else -> SpanStyle(fontFamily = FontFamily.Monospace)
                     }
-                    styles.add(Triple(start + match.range.first, start + match.range.last + 1, style))
+                    val markerLength = if (match.value.startsWith("**") || match.value.startsWith("~~")) 2 else 1
+                    val a = start + match.range.first
+                    val b = start + match.range.last + 1
+                    for (i in a until a + markerLength) hidden[i] = true
+                    for (i in b - markerLength until b) hidden[i] = true
+                    styles.add(Triple(a + markerLength, b - markerLength, style))
                 }
             }
             start = end + 1
@@ -97,7 +112,7 @@ internal object MarkdownVisualTransformation : VisualTransformation {
         val output = AnnotatedString.Builder()
         for (i in raw.indices) {
             forward[i] = output.length
-            if (!hidden[i]) output.append(raw[i])
+            if (!hidden[i]) output.append(replacements[i] ?: raw[i])
         }
         forward[raw.length] = output.length
         val reverse = IntArray(output.length + 1)
@@ -110,4 +125,19 @@ internal object MarkdownVisualTransformation : VisualTransformation {
             override fun transformedToOriginal(offset: Int) = reverse[offset]
         })
     }
+}
+
+/** Change the paragraph at the cursor instead of inserting a second paragraph mid-line. */
+internal fun paragraphStyle(body: TextFieldValue, marker: String): TextFieldValue {
+    val start = body.text.lastIndexOf('\n', body.selection.min - 1) + 1
+    val end = body.text.indexOf('\n', start).let { if (it < 0) body.text.length else it }
+    val line = body.text.substring(start, end)
+    val existing = Regex("^(?:#{1,6} |[-+*] (?:\\[([ xX])\\] )?|[0-9]+[.)] |> )").find(line)?.value.orEmpty()
+    val replacement = marker + line.removePrefix(existing)
+    val updated = body.text.replaceRange(start, end, replacement)
+    fun move(offset: Int): Int = when {
+        offset <= start + existing.length -> start + marker.length
+        else -> offset + marker.length - existing.length
+    }
+    return TextFieldValue(updated, TextRange(move(body.selection.start), move(body.selection.end)))
 }
