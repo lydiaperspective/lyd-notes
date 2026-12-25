@@ -73,6 +73,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     var kind by mutableStateOf("text")
         private set
     var title by mutableStateOf("")
+    private val markdownInput = InlineMarkdownInput()
     var body by mutableStateOf(TextFieldValue(""))
     var editorGeneration by mutableIntStateOf(0)
         private set
@@ -462,6 +463,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     }
     private fun openInternal(note: Note?) {
         editorGeneration++
+        markdownInput.reset()
         clearDraft()
         closeGrant(note?.id)
         current = note; kind = note?.kind ?: "text"; title = note?.title.orEmpty(); body = TextFieldValue(note?.body.orEmpty())
@@ -526,7 +528,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         authMode = if (status?.setupRequired == true) "setup" else "login"
     }
     fun editBody(value: TextFieldValue) {
-        if (value.text.length <= 250_000) body = markdownShortcut(body, value)
+        if (value.text.length <= 250_000) body = markdownInput.edit(body, value)
     }
     fun insertMarkdown(value: String) {
         val start = body.selection.min
@@ -536,6 +538,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     }
     fun format(before: String, after: String = "") {
         if (preview || busy) return
+        markdownInput.reset()
         val start = body.selection.min; val end = body.selection.max
         val prefix = if (after.isEmpty() && start > 0 && body.text[start - 1] != '\n') "\n$before" else before
         val replacement = prefix + body.text.substring(start, end) + after
