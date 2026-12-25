@@ -132,7 +132,7 @@ HTTP 409 signals an account/setup conflict or a stale note version.
 - Android's Markdown-aware editor hides heading markers and styles headings and inline emphasis; a fenced code shortcut inserts an empty code block. Markdown is still the stored format. Inline syntax remains visible while editing. The table dialog can edit pipe-delimited tables at the cursor, add rows/columns, and resize columns. Widths are encoded in the valid Markdown separator dash count and interpreted by LYD Notes previews; other Markdown renderers may use their own widths.
 - Both clients can attach compressed JPEG photographs; the Android editor shows thumbnails and its preview embeds photos. Photo access requires an authenticated account. Images are separate server objects and are included in backups; deleting a note does not currently remove its uploaded photos.
 - Notes can link to other saved notes using `[label](/note/<note-id>)`; links open the target in preview. They are preserved in backups.
-- Android has pen canvas notes with line/rectangle/ellipse tools, undo-last-stroke and two-finger pan/zoom/rotate. The WebUI can view these drawings; editing drawings remains Android-only.
+- Android has pen canvas notes with line/rectangle/ellipse tools, undo-last-stroke and two-finger pan/zoom/rotate. The WebUI also supports drawing, shapes, undo and view gestures.
 - Android settings include on-device one-time, daily and weekly reminders with completion actions. Android's inexact alarms can be delayed, reminders are device-local rather than synced, and signing out removes them.
 - Export and restore account backups in Android settings or the WebUI. Backups include archived notes, tags, canvas data and uploaded photos. Backups are **unencrypted JSON** (store privately); restore adds only missing notes, preserving IDs without overwriting existing notes. The API currently limits a backup to 32 MB. A conflicting ID belonging to a different account aborts the whole restore.
 - Upgrade the server container together with the Android client to use these features. The database migration adds metadata columns without dropping existing notes. Account-password locks are enforced by the server: list results contain title and tags only (body omitted), writes and referenced photo reads require a 15-minute session-scoped grant, and bulk export requires password confirmation. Android can enroll an optional per-note biometric credential using the Android Keystore; the WebUI always uses the account password. Unlock grants are revoked on closing the editor or switching notes where the server is reachable. Locked notes are not end-to-end encrypted and server administrators can access the database. Previously displayed or offline cached copies cannot be recalled; widgets redact locked notes on their next sync. Exports include decrypted locked content and must be kept private. Unlocked text notes automatically save and poll every 700 ms while the editor is foregrounded. When the original version is stale, the server merges non-overlapping contiguous title/body edits and concurrent insertions at the same position. Overlapping changes stop automatic sync and preserve the open draft, with options to save a conflict copy or reload. Android stores unsynced ordinary drafts in encrypted session-scoped local storage and recovers them after reconnecting. This is conservative near-real-time synchronization, not CRDT collaboration or WebSockets; locked and canvas notes use explicit versioned saves, and WebUI offline drafts are kept only while the page stays open.
@@ -155,7 +155,7 @@ You can select the same shared directory in your preferred external folder-sync 
 
 The Android workspace uses a two-pane layout at 700 dp and wider (notes list and editor), with a Focus option to hide the list. Compact windows use a full-screen editor. The editor's formatting and insert actions remain above the keyboard, and the note title, tags and content scroll as a document.
 
-Type three backticks followed by a space at the beginning of a prose line, or choose **Insert → Code block**, to edit a fenced block as a separate monospace card. Code blocks have a language selector, basic syntax colors for common languages, adjustable indentation, automatic indentation on Enter, a hardware Tab shortcut, a copy action and a Continue below action. Code is saved as ordinary Markdown fences with language information; pasted fence markers are protected by lengthening the surrounding fence. Preview mode uses the same fenced blocks, and the WebUI now groups fenced code with a copy action (its editor remains Markdown source). The Android overflow menu can switch to raw Markdown source for advanced formatting or cross-block selection. This is a Markdown-backed block editor, not a complete WYSIWYG implementation; incomplete and nested fences may require the Markdown source view. Both local-folder and server sync use the existing Markdown format.
+Type three backticks followed by a space at the beginning of a prose line, or choose **Insert → Code block**, to edit a fenced block as a separate monospace card. Code blocks have a language selector, basic syntax colors for common languages, adjustable indentation, automatic indentation on Enter, a hardware Tab shortcut, a copy action and a Continue below action. Code is saved as ordinary Markdown fences with language information; pasted fence markers are protected by lengthening the surrounding fence. Preview mode uses the same fenced blocks, and the WebUI also groups fenced code with a copy action in its rich document editor. The Android overflow menu can switch to raw Markdown source for advanced formatting or cross-block selection. This is a Markdown-backed block editor, not a complete WYSIWYG implementation; incomplete and nested fences may require the Markdown source view. Both local-folder and server sync use the existing Markdown format.
 
 ### Inline formatting fix (v0.4.1)
 
@@ -167,3 +167,40 @@ In the Android rich editor, inline code, bold, italic, strike and link-label pai
 - Enter continues bullet lists, numbered lists and checklists (new tasks are unchecked). Press Enter on an empty item to return to a regular paragraph. Fenced code and raw Markdown source remain literal.
 - Pipe tables appear as editable spreadsheet-style grids in the rich editor. Tap cells to edit, add rows/columns, and drag the right edge of a column header to resize it. Widths are saved as ordinary Markdown separator dash counts, in 10 dp increments (80–480 dp); other clients may render these widths differently. No schema migration is required.
 - Tap a linked note's label in rich text or read mode to open it. If autosaving, navigation waits; when unsaved changes need explicit action, the app offers to save before opening instead of discarding them.
+
+## WebUI rich workspace
+
+The browser uses the same notes and versioned API as Android. It loads notes on
+sign-in and refreshes the list every few seconds while open, including newly
+created, archived and removed notes from other devices. All notes and Archive,
+tags and search are separate filters; the list shows the server-account note
+count and distinguishes a connection failure from an empty account. Android must
+be connected to the **same server and username**: local-folder/Syncthing notes
+are not uploaded to the server automatically.
+
+- Rich editing is the default, with Markdown source available as a toggle.
+  Headings, lists, tasks, quotes, inline emphasis and code have Markdown
+  shortcuts; Enter continues lists and an empty item exits the list. The
+  block editor preserves unedited source. Advanced Markdown, selection across
+  blocks and unsupported syntax can be edited in Markdown mode.
+- Inline photos support removal by long press or Remove; linked notes open on
+  click. Code blocks are editable with language, indentation, copy and exit
+  controls (plain monospace in the browser, not syntax-highlighted).
+- Tables use editable cells, add row/column actions and pointer/keyboard column
+  resizing. Widths are the same Markdown dash-count convention as Android.
+- Create and edit canvas notes with pen, line, rectangle and ellipse tools,
+  undo, pan, zoom and two-pointer rotation. Canvas saves remain explicit.
+- Pin, archive or delete via note actions; filter by tags; export and restore
+  backups in Settings. Password-locked notes require the account password.
+- Ordinary text notes sync on edit with conflict preservation. Unsaved browser
+  drafts are retained in the open page, not durable offline storage. Locked
+  notes use explicit saves. List refresh never replaces a dirty draft.
+- Browser reminders are local to the current browser/account, with one-time,
+  daily and weekly repeats, completion and deletion. The page must remain open
+  for reminders to fire; notification support depends on browser permissions
+  and HTTPS/localhost. Android reminders are separate, and neither is a
+  guaranteed alarm. Android launcher widgets, biometric unlocking, native
+  notifications and local-folder mode remain Android-specific.
+- Reload the WebUI after updating the server. The browser regression test in
+  `server/browser_test.py` exercises Android-to-browser list updates,
+  editing/sync, Markdown shortcuts, links and canvas saving against a test API.

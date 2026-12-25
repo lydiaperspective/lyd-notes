@@ -322,9 +322,12 @@ class Handler(BaseHTTPRequestHandler):
         method = self.command
         if method == "GET" and path in ("/", "/webui/"):
             return self.common(302, "text/plain", b"", {"Location": "/webui"})
-        if method == "GET" and path in ("/webui", "/webui/app.js", "/webui/style.css"):
+        if method == "GET" and path in ("/webui", "/webui/app.js", "/webui/editor.js", "/webui/canvas.js", "/webui/reminders.js", "/webui/style.css"):
             name, mime = {"/webui": ("index.html", "text/html; charset=utf-8"),
                           "/webui/app.js": ("app.js", "application/javascript; charset=utf-8"),
+                          "/webui/editor.js": ("editor.js", "application/javascript; charset=utf-8"),
+                          "/webui/canvas.js": ("canvas.js", "application/javascript; charset=utf-8"),
+                          "/webui/reminders.js": ("reminders.js", "application/javascript; charset=utf-8"),
                           "/webui/style.css": ("style.css", "text/css; charset=utf-8")}[path]
             return self.common(200, mime, (WEB/name).read_bytes())
         if method == "GET" and path == "/api/status":

@@ -18,7 +18,7 @@ concurrency:
 jobs:
   test:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,7 +27,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s server -v
-      - run: node --check server/webui/app.js
+      - run: for file in server/webui/*.js; do node --check "$file" || exit; done
+      - name: Install browser test dependencies
+        run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps chromium
+      - name: Browser integration tests
+        run: python server/browser_test.py
 
   publish:
     needs: test
