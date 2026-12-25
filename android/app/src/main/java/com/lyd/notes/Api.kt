@@ -3,12 +3,14 @@ package com.lyd.notes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URI
 
 data class ServerStatus(val setupRequired: Boolean, val registrationEnabled: Boolean)
 data class User(val username: String, val role: String)
-data class Note(val id: String, val title: String, val body: String, val version: Int, val updatedAt: Long)
+data class Note(val id: String, val title: String, val body: String, val version: Int, val updatedAt: Long,
+    val archived: Boolean = false, val pinned: Boolean = false, val tags: List<String> = emptyList(), val kind: String = "text")
 data class Session(val user: User, val token: String)
 
 class ApiException(val status: Int, message: String) : Exception(message)
@@ -71,11 +73,31 @@ class Api(private val address: String, private val token: String? = null) {
         val array = request("/notes").getJSONArray("notes")
         return List(array.length()) { note(array.getJSONObject(it)) }
     }
-    suspend fun save(existing: Note?, title: String, body: String): Note {
-        val data = JSONObject().put("title", title).put("body", body).put("version", existing?.version ?: 0)
+    suspend fun save(existing: Note?, title: String, body: String, kind: String = existing?.kind ?: "text"): Note {
+        val data = JSONObject().put("title", title).put("body", body).put("version", existing?.version ?: 0).put("kind",kind)
         return note(request(if (existing == null) "/notes" else "/notes/${existing.id}",
             if (existing == null) "POST" else "PUT", data))
     }
+    suspend fun updateMetadata(note: Note, archived: Boolean = note.archived, pinned: Boolean = note.pinned, tags: List<String> = note.tags): Note {
+        val data = JSONObject().put("title", note.title).put("body", note.body).put("version", note.version)
+            .put("archived", archived).put("pinned", pinned).put("tags", JSONArray(tags))
+        return note(request("/notes/${note.id}", "PUT", data))
+    }
+    suspend fun uploadPhoto(encoded: String): String = request("/photos", "POST", JSONObject().put("data", encoded)).getString("id")
+    suspend fun photo(id: String): android.graphics.Bitmap = withContext(Dispatchers.IO) {
+        require(id.matches(Regex("[a-f0-9-]{36}")))
+        val connection = URI("$address/api/photos/$id").toURL().openConnection() as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 8000; connection.readTimeout = 15000
+            token?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
+            if (connection.responseCode != 200) throw ApiException(connection.responseCode, "Photo unavailable.")
+            connection.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) }
+                ?: error("Unable to decode photo.")
+        } finally { connection.disconnect() }
+    }
+    suspend fun exportBackup(): JSONObject = request("/backup")
+    suspend fun restoreBackup(data: JSONObject): JSONObject = request("/backup", "POST", data)
     suspend fun delete(note: Note) {
         request("/notes/${note.id}", "DELETE", JSONObject().put("version", note.version))
     }
@@ -83,5 +105,6 @@ class Api(private val address: String, private val token: String? = null) {
 
     private fun user(json: JSONObject) = User(json.getString("username"), json.getString("role"))
     private fun note(json: JSONObject) = Note(json.getString("id"),json.getString("title"),json.getString("body"),
-        json.getInt("version"),json.getLong("updated_at"))
+        json.getInt("version"), json.getLong("updated_at"), json.optBoolean("archived"), json.optBoolean("pinned"),
+        json.optJSONArray("tags")?.let { values -> List(values.length()) { values.getString(it) } }.orEmpty(), json.optString("kind", "text"))
 }

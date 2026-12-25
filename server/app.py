@@ -1,7 +1,10 @@
 """LYD Notes: SQLite-backed, account-scoped notes service."""
+import base64
+import binascii
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -22,6 +25,7 @@ REGISTRATION = os.getenv("LYD_ALLOW_REGISTRATION", "1") == "1"
 SECURE_COOKIE = os.getenv("LYD_SECURE_COOKIE", "0") == "1"
 TTL = 30 * 24 * 60 * 60
 MAX_BODY = 2_000_000
+MAX_BACKUP = 32_000_000
 AUTH_LOCK = Lock()
 AUTH_ATTEMPTS = {}
 USERNAME = re.compile(r"[A-Za-z0-9_.-]{3,40}\Z")
@@ -59,7 +63,20 @@ def init():
                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS notes_owner ON notes(user_id, updated_at);
+            CREATE TABLE IF NOT EXISTS photos (
+                id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                data BLOB NOT NULL
+            );
         """)
+        columns = {r["name"] for r in con.execute("PRAGMA table_info(notes)")}
+        for name, definition in (
+            ("archived", "INTEGER NOT NULL DEFAULT 0"),
+            ("pinned", "INTEGER NOT NULL DEFAULT 0"),
+            ("tags", "TEXT NOT NULL DEFAULT '[]'"),
+            ("kind", "TEXT NOT NULL DEFAULT 'text'"),
+        ):
+            if name not in columns:
+                con.execute(f"ALTER TABLE notes ADD COLUMN {name} {definition}")
 
 
 class ApiError(Exception):
@@ -86,7 +103,7 @@ def credentials(data, creating):
           "Username must be 3–40 characters: letters, numbers, dots, underscores or hyphens.")
     check(isinstance(password, str) and len(password) <= 256, 400, "Invalid password.")
     if creating:
-        check(len(password) >= 10, 400, "Use a password with at least 10 characters.")
+        check(len(password) >= 8, 400, "Use a password with at least 8 characters.")
     return name, password
 
 
@@ -95,7 +112,53 @@ def profile(user):
 
 
 def note_json(row):
-    return {k: row[k] for k in ("id", "title", "body", "version", "created_at", "updated_at")}
+    return {**{k: row[k] for k in ("id", "title", "body", "version", "created_at", "updated_at")},
+            "archived": bool(row["archived"]), "pinned": bool(row["pinned"]), "tags": json.loads(row["tags"]), "kind": row["kind"]}
+
+
+def metadata(data, previous=None):
+    archived = data.get("archived", bool(previous["archived"]) if previous else False)
+    pinned = data.get("pinned", bool(previous["pinned"]) if previous else False)
+    tags = data.get("tags", json.loads(previous["tags"]) if previous else [])
+    check(type(archived) is bool and type(pinned) is bool, 400, "Invalid note flags.")
+    check(isinstance(tags, list) and len(tags) <= 50 and
+          all(isinstance(t, str) and 0 < len(t.strip()) <= 64 for t in tags), 400, "Invalid tags.")
+    tags = list(dict.fromkeys(t.strip() for t in tags))
+    kind = data.get("kind", previous["kind"] if previous else "text")
+    check(kind in ("text", "canvas"), 400, "Invalid note type.")
+    if previous:
+        check(kind == previous["kind"], 400, "A note's type cannot be changed.")
+    return int(archived), int(pinned), json.dumps(tags, ensure_ascii=False), kind
+
+
+def validate_canvas(body, kind):
+    if kind != "canvas" or not body:
+        return
+    try:
+        value = json.loads(body)
+        strokes = value["strokes"]
+        check(isinstance(strokes, list) and len(strokes) <= 5000, 400, "Invalid canvas.")
+        for stroke in strokes:
+            check(isinstance(stroke, dict) and stroke.get("tool") in ("pen", "line", "rectangle", "ellipse")
+                  and type(stroke.get("color")) is int and -2147483648 <= stroke["color"] <= 2147483647,
+                  400, "Invalid canvas stroke.")
+            points = stroke.get("points")
+            check(isinstance(points, list) and 1 <= len(points) <= 4000 and all(
+                isinstance(point, list) and len(point) == 2 and all(type(v) in (int, float) and
+                math.isfinite(v) and abs(v) <= 1_000_000 for v in point) for point in points), 400, "Invalid canvas points.")
+    except (ValueError, TypeError, KeyError, OverflowError):
+        raise ApiError(400, "Invalid canvas.")
+
+
+def photo_data(encoded):
+    check(isinstance(encoded, str) and len(encoded) <= 1_400_000, 400, "Photo is too large.")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        raise ApiError(400, "Invalid photo data.")
+    check(4 <= len(data) <= 1_000_000 and data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9"),
+          400, "Expected a JPEG photo of at most 1 MB.")
+    return data
 
 
 def cookie(token="", expires=TTL):
@@ -116,7 +179,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         for key, value in (extra or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -125,11 +188,11 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, status, data, extra=None):
         self.common(status, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False).encode(), extra)
 
-    def payload(self):
+    def payload(self, limit=MAX_BODY):
         check(self.headers.get_content_type() == "application/json", 415, "Expected JSON.")
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            check(0 < length <= MAX_BODY, 413, "Invalid body size.")
+            check(0 < length <= limit, 413, "Invalid body size.")
             data = json.loads(self.rfile.read(length))
         except (ValueError, UnicodeDecodeError):
             raise ApiError(400, "Invalid JSON.")
@@ -232,13 +295,79 @@ class Handler(BaseHTTPRequestHandler):
                 con.execute("DELETE FROM sessions WHERE token_hash=?", (digest(self.token()),))
                 result, status = {"ok": True}, 200
             elif method == "GET" and path == "/api/notes":
-                rows = con.execute("SELECT * FROM notes WHERE user_id=? ORDER BY updated_at DESC,id", (owner,))
+                rows = con.execute("SELECT * FROM notes WHERE user_id=? ORDER BY pinned DESC,updated_at DESC,id", (owner,))
                 result, status = {"notes": [note_json(row) for row in rows]}, 200
+            elif method == "POST" and path == "/api/photos":
+                data = photo_data(self.payload().get("data"))
+                id_ = str(uuid.uuid4())
+                con.execute("INSERT INTO photos VALUES(?,?,?)", (id_, owner, data))
+                result, status = {"id": id_}, 201
+            elif method == "GET" and re.fullmatch(r"/api/photos/[a-f0-9-]{36}", path):
+                id_ = path.rsplit("/", 1)[-1]
+                row = con.execute("SELECT data FROM photos WHERE id=? AND user_id=?", (id_, owner)).fetchone()
+                check(row is not None, 404, "Photo not found.")
+                return self.common(200, "image/jpeg", row["data"])
+            elif method == "GET" and path == "/api/backup":
+                rows = con.execute("SELECT * FROM notes WHERE user_id=? ORDER BY id", (owner,))
+                photos = con.execute("SELECT id,data FROM photos WHERE user_id=?", (owner,))
+                result = {"format": "lyd-notes-backup", "version": 1, "notes": [note_json(row) for row in rows],
+                          "photos": [{"id": p["id"], "data": base64.b64encode(p["data"]).decode("ascii")} for p in photos]}
+                check(len(json.dumps(result, ensure_ascii=False).encode()) <= MAX_BACKUP, 413, "Backup exceeds 32 MB; contact your server administrator.")
+                status = 200
+            elif method == "POST" and path == "/api/backup":
+                data = self.payload(MAX_BACKUP)
+                records = data.get("notes")
+                check(data.get("format") == "lyd-notes-backup" and data.get("version") == 1 and
+                      isinstance(records, list) and len(records) <= 10000, 400, "Invalid backup format.")
+                con.execute("BEGIN IMMEDIATE")
+                photos = data.get("photos", [])
+                check(isinstance(photos, list) and len(photos) <= 10000, 400, "Invalid photo backup.")
+                seen_photos = set()
+                for photo in photos:
+                    check(isinstance(photo, dict), 400, "Invalid backup photo.")
+                    id_ = photo.get("id")
+                    check(isinstance(id_, str) and re.fullmatch(r"[a-f0-9-]{36}", id_) and id_ not in seen_photos,
+                          400, "Invalid or duplicate backup photo ID.")
+                    seen_photos.add(id_)
+                    image = photo_data(photo.get("data"))
+                    existing = con.execute("SELECT user_id,data FROM photos WHERE id=?", (id_,)).fetchone()
+                    if existing:
+                        check(existing["user_id"] == owner and existing["data"] == image, 409, "A photo ID is unavailable; no notes were imported.")
+                    else:
+                        con.execute("INSERT INTO photos VALUES(?,?,?)", (id_, owner, image))
+                imported = skipped = 0
+                seen = set()
+                for record in records:
+                    check(isinstance(record, dict), 400, "Invalid backup note.")
+                    id_ = record.get("id")
+                    check(isinstance(id_, str) and re.fullmatch(r"[a-f0-9-]{36}", id_) and id_ not in seen,
+                          400, "Invalid or duplicate backup note ID.")
+                    seen.add(id_)
+                    title, body = self.note_fields(record)
+                    flags = metadata(record)
+                    validate_canvas(body, flags[-1])
+                    existing = con.execute("SELECT user_id FROM notes WHERE id=?", (id_,)).fetchone()
+                    if existing:
+                        check(existing["user_id"] == owner, 409, "A backup ID is unavailable; no notes were imported.")
+                        skipped += 1
+                        continue
+                    created = record.get("created_at")
+                    updated = record.get("updated_at")
+                    check(all(type(t) is int and 0 <= t <= 253402300799999 for t in (created, updated)),
+                          400, "Invalid backup timestamps.")
+                    con.execute("""INSERT INTO notes(id,user_id,title,body,version,created_at,updated_at,archived,pinned,tags,kind)
+                                   VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (id_, owner, title, body, 1, created, updated, *flags))
+                    imported += 1
+                result, status = {"imported": imported, "skipped": skipped}, 200
             elif method == "POST" and path == "/api/notes":
-                title, body = self.note_fields(self.payload())
+                data = self.payload()
+                title, body = self.note_fields(data)
+                flags = metadata(data)
+                validate_canvas(body, flags[-1])
                 now = int(time.time()*1000)
                 id_ = str(uuid.uuid4())
-                con.execute("INSERT INTO notes VALUES(?,?,?,?,?,?,?)", (id_, owner, title, body, 1, now, now))
+                con.execute("""INSERT INTO notes(id,user_id,title,body,version,created_at,updated_at,archived,pinned,tags,kind)
+                               VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (id_, owner, title, body, 1, now, now, *flags))
                 result, status = note_json(con.execute("SELECT * FROM notes WHERE id=?", (id_,)).fetchone()), 201
             elif method in ("PUT", "DELETE") and re.fullmatch(r"/api/notes/[a-f0-9-]{36}", path):
                 id_ = path.rsplit("/", 1)[-1]
@@ -254,8 +383,11 @@ class Handler(BaseHTTPRequestHandler):
                     result = {"ok": True}
                 else:
                     title, body = self.note_fields(data)
-                    con.execute("UPDATE notes SET title=?,body=?,version=version+1,updated_at=? WHERE id=? AND user_id=?",
-                                (title, body, int(time.time()*1000), id_, owner))
+                    flags = metadata(data, row)
+                    validate_canvas(body, flags[-1])
+                    con.execute("""UPDATE notes SET title=?,body=?,archived=?,pinned=?,tags=?,kind=?,version=version+1,updated_at=?
+                                   WHERE id=? AND user_id=?""",
+                                (title, body, *flags, int(time.time()*1000), id_, owner))
                     result = note_json(con.execute("SELECT * FROM notes WHERE id=?", (id_,)).fetchone())
                 status = 200
             else:

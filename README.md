@@ -116,3 +116,15 @@ All responses are JSON. Send `X-Lyd-Client: android` or `X-Lyd-Client: web` for 
 | DELETE | /api/notes/{id} | Delete note, supplying current version |
 
 HTTP 409 signals an account/setup conflict or a stale note version.
+
+## Expanded note workspace (development)
+
+- New accounts accept passwords of eight or more characters; existing passwords remain valid.
+- Android: pull down to refresh, long-press notes to pin to the top, archive, edit tags or delete; filter by archive and tags. The WebUI supports the same synced metadata.
+- Android's Markdown-aware editor hides heading markers and styles headings and inline emphasis; a fenced code shortcut inserts an empty code block. Markdown is still the stored format. Inline syntax remains visible while editing. The table dialog can edit pipe-delimited tables at the cursor, add rows/columns, and resize editor columns; those widths are not part of portable Markdown.
+- Both clients can attach compressed JPEG photographs; the Android editor shows thumbnails and its preview embeds photos. Photo access requires an authenticated account. Images are separate server objects and are included in backups; deleting a note does not currently remove its uploaded photos.
+- Notes can link to other saved notes using `[label](/note/<note-id>)`; links open the target in preview. They are preserved in backups.
+- Android has pen canvas notes with line/rectangle/ellipse tools, undo-last-stroke and two-finger pan/zoom/rotate. The WebUI can view these drawings; editing drawings remains Android-only.
+- Android settings include on-device one-time, daily and weekly reminders with completion actions. Android's inexact alarms can be delayed, reminders are device-local rather than synced, and signing out removes them.
+- Export and restore account backups in Android settings or the WebUI. Backups include archived notes, tags, canvas data and uploaded photos. Backups are **unencrypted JSON** (store privately); restore adds only missing notes, preserving IDs without overwriting existing notes. The API currently limits a backup to 32 MB. A conflicting ID belonging to a different account aborts the whole restore.
+- Upgrade the server container together with the Android client to use these features. The database migration adds metadata columns without dropping existing notes. Password/biometric note locks and conflict-free live collaboration are not yet implemented.

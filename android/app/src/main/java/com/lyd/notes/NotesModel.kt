@@ -1,6 +1,10 @@
 package com.lyd.notes
 
 import android.app.Application
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -40,11 +44,15 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         private set
     var notes by mutableStateOf<List<Note>>(emptyList())
         private set
+    var notice by mutableStateOf("")
+        private set
     var busy by mutableStateOf(false)
         private set
     var error by mutableStateOf("")
         private set
     var current by mutableStateOf<Note?>(null)
+        private set
+    var kind by mutableStateOf("text")
         private set
     var title by mutableStateOf("")
     var body by mutableStateOf(TextFieldValue(""))
@@ -108,6 +116,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun clearSession() {
+        ReminderStore(context).clear()
         token = null
         store.clearToken()
         runCatching { widgetStore.clear() }
@@ -117,7 +126,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     private fun task(action: suspend () -> Unit) {
         if (busy) return
         busy = true
-        error = ""
+        error = ""; notice = ""
         viewModelScope.launch {
             try { action() }
             catch (e: CancellationException) { throw e }
@@ -194,12 +203,62 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         notes = api().notes()
         widgetStore.sync(notes)
     }
+    fun updateMetadata(note: Note, archived: Boolean = note.archived, pinned: Boolean = note.pinned, tags: List<String> = note.tags) = task {
+        val saved = api().updateMetadata(note, archived, pinned, tags)
+        notes = notes.map { if (it.id == saved.id) saved else it }
+        if (current?.id == saved.id) current = saved
+        widgetStore.update(saved)
+    }
+    fun deleteNote(note: Note) = task {
+        api().delete(note)
+        notes = notes.filterNot { it.id == note.id }
+        widgetStore.deleted(note.id)
+        if (current?.id == note.id) closeEditorInternal()
+    }
+    fun addPhoto(uri: Uri) = task {
+        val encoded = withContext(Dispatchers.IO) { encodePhoto(context, uri) }
+        val id = api().uploadPhoto(encoded)
+        insertMarkdown("\n![Photo](/api/photos/$id)\n")
+        notice = "Photo attached. Save the note to keep its link."
+    }
+    suspend fun photo(id: String) = api().photo(id)
+    fun exportBackup(uri: Uri) = task {
+        val json = api().exportBackup().toString()
+        withContext(Dispatchers.IO) {
+            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                ?: error("Could not open backup file.")
+        }
+        notice = "Backup exported."
+    }
+    fun restoreBackup(uri: Uri) = task {
+        val json = withContext(Dispatchers.IO) {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val buffer = java.io.ByteArrayOutputStream()
+                val chunk = ByteArray(8192)
+                while (true) {
+                    val count = stream.read(chunk)
+                    if (count < 0) break
+                    require(buffer.size() + count <= 32_000_000) { "Backup is larger than 32 MB." }
+                    buffer.write(chunk, 0, count)
+                }
+                JSONObject(buffer.toString(Charsets.UTF_8.name()))
+            } ?: error("Could not open backup file.")
+        }
+        val result = api().restoreBackup(json)
+        notes = api().notes(); widgetStore.sync(notes)
+        notice = "Restored ${result.getInt("imported")} notes; skipped ${result.getInt("skipped")} existing notes."
+    }
+    fun openCanvas() {
+        if (busy) return
+        openInternal(null)
+        kind = "canvas"
+    }
     fun open(note: Note?) {
         if (busy) return
         openInternal(note)
     }
     private fun openInternal(note: Note?) {
-        current = note; title = note?.title.orEmpty(); body = TextFieldValue(note?.body.orEmpty())
+        current = note; kind = note?.kind ?: "text"; title = note?.title.orEmpty(); body = TextFieldValue(note?.body.orEmpty())
         preview = false; error = ""; screen = Screen.EDIT
     }
     fun closeEditor() {
@@ -210,7 +269,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         current = null; title = ""; body = TextFieldValue(""); error = ""; screen = Screen.NOTES
     }
     fun save() = task {
-        val saved = api().save(current, title, body.text)
+        val saved = api().save(current, title, body.text, kind)
         notes = listOf(saved) + notes.filterNot { it.id == saved.id }
         current = saved; title = saved.title
         widgetStore.update(saved)
@@ -240,6 +299,15 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         }
         status = Api(address).status()
         authMode = if (status?.setupRequired == true) "setup" else "login"
+    }
+    fun editBody(value: TextFieldValue) {
+        if (value.text.length <= 250_000) body = markdownShortcut(body, value)
+    }
+    fun insertMarkdown(value: String) {
+        val start = body.selection.min
+        val end = body.selection.max
+        val text = body.text.replaceRange(start, end, value)
+        if (text.length <= 250_000) body = TextFieldValue(text, TextRange(start + value.length))
     }
     fun format(before: String, after: String = "") {
         if (preview || busy) return

@@ -15,7 +15,7 @@ function authMode(next) {
   $("auth-submit").textContent = {setup:"Create administrator",login:"Sign in",register:"Create account"}[mode];
   $("auth-switch").textContent = mode === "login" ? "Create an account" : "Already have an account? Sign in";
   $("password").autocomplete = mode === "login" ? "current-password" : "new-password";
-  $("password").minLength = mode === "login" ? 0 : 10;
+  $("password").minLength = mode === "login" ? 0 : 8;
   show("auth-switch", mode !== "setup" && status.registration_enabled);
   show("auth-form", true);
 }
@@ -54,8 +54,9 @@ $("auth-form").onsubmit = async event => {
 function canLeave() { return !dirty || confirm("Discard unsaved changes?"); }
 function setBusy(value) {
   busy = value;
-  for (const id of ["new-note","refresh","save","delete","logout","title","body","preview-toggle"]) $(id).disabled = value;
-  for(const b of document.querySelectorAll("[data-format]")) b.disabled = value;
+  for (const id of ["new-note","refresh","save","delete","logout","title","body","preview-toggle","tags","pinned","archived","note-link","photo-upload","export-backup","restore-backup"]) $(id).disabled = value;
+  for(const b of document.querySelectorAll("[data-format]")) b.disabled = value || selected?.kind === "canvas";
+  for(const id of ["body","preview-toggle","photo-upload","note-link"]) $(id).disabled = value || selected?.kind === "canvas";
 }
 function select(note, force = false) {
   if (!force && (busy || !canLeave())) return;
@@ -64,18 +65,32 @@ function select(note, force = false) {
   $("preview-toggle").textContent = "Preview";
   if(note) {
     $("title").value = note.title; $("body").value = note.body;
+    $("tags").value = (note.tags || []).join(", "); $("pinned").checked = !!note.pinned; $("archived").checked = !!note.archived;
     $("save-state").textContent = note.id ? "Synced" : "New draft";
     show("delete", !!note.id);
+    if (note.kind === "canvas") {
+      preview = true; show("body", false); show("preview", true);
+      $("preview-toggle").textContent = "Canvas (edit on Android)";
+      renderPreview();
+    }
   }
+  setBusy(busy);
   $("workspace-message").textContent = ""; renderList();
 }
 function renderList() {
   const list = $("note-list"); list.replaceChildren();
   const q = $("search").value.toLowerCase();
-  for(const note of notes.filter(n => (n.title + "\n" + n.body).toLowerCase().includes(q))) {
+  const selectedTag = $("tag-filter").value;
+  $("tag-filter").replaceChildren(new Option("All tags", ""));
+  for (const tag of [...new Set(notes.flatMap(n => n.tags || []))].sort()) $("tag-filter").add(new Option(tag,tag));
+  $("tag-filter").value = selectedTag;
+  if ($("tag-filter").selectedIndex < 0) $("tag-filter").value = "";
+  for(const note of notes.filter(n => !!n.archived === $("show-archive").checked &&
+      (!$("tag-filter").value || (n.tags || []).includes($("tag-filter").value)) &&
+      (n.title + "\n" + n.body).toLowerCase().includes(q)).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||b.updated_at-a.updated_at)) {
     const button = document.createElement("button");
     button.classList.toggle("active", selected?.id === note.id);
-    const title = document.createElement("strong"); title.textContent = note.title || "Untitled";
+    const title = document.createElement("strong"); title.textContent = (note.pinned ? "📌 " : "") + (note.title || "Untitled");
     const date = document.createElement("small"); date.textContent = new Date(note.updated_at).toLocaleString();
     button.append(title,date); button.onclick = () => select(note); list.append(button);
   }
@@ -91,14 +106,36 @@ async function refresh(force = false) {
 }
 $("refresh").onclick = () => refresh();
 $("search").oninput = renderList;
+$("show-archive").onchange = $("tag-filter").onchange = renderList;
+$("export-backup").onclick = async () => {
+  try {
+    const backup = await api("/backup");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(backup)], {type:"application/json"}));
+    const link = document.createElement("a"); link.href = url; link.download = "lyd-notes-backup.json";
+    link.click(); setTimeout(()=>URL.revokeObjectURL(url), 1000);
+  } catch(e) { $("workspace-message").textContent = e.message; }
+};
+$("restore-backup").onclick = () => { if(canLeave()) $("backup-file").click(); };
+$("backup-file").onchange = async () => {
+  const file = $("backup-file").files[0]; $("backup-file").value = "";
+  if (!file || busy) return;
+  if (!confirm("Restore missing notes? Existing notes will not be overwritten.")) return;
+  try {
+    if (file.size > 32000000) throw new Error("Backup exceeds 32 MB.");
+    const result = await api("/backup","POST",JSON.parse(await file.text()));
+    await refresh(true);
+    $("workspace-message").textContent = `Restored ${result.imported} notes; skipped ${result.skipped} existing notes.`;
+  } catch(e) { $("workspace-message").textContent = e.message; }
+};
 $("new-note").onclick = () => select({id:null,title:"",body:"",version:0});
 function markDirty() { dirty = true; $("save-state").textContent = "Unsaved changes"; if(preview) renderPreview(); }
-$("title").oninput = $("body").oninput = markDirty;
+$("title").oninput = $("body").oninput = $("tags").oninput = markDirty;
+$("pinned").onchange = $("archived").onchange = markDirty;
 $("save").onclick = async () => {
   if(!selected || busy) return;
   setBusy(true); $("workspace-message").textContent = "";
   try {
-    const data = {title:$("title").value,body:$("body").value,version:selected.version};
+    const data = {title:$("title").value,body:$("body").value,version:selected.version,kind:selected.kind||"text",archived:$("archived").checked,pinned:$("pinned").checked,tags:$("tags").value.split(",").map(t=>t.trim()).filter(Boolean)};
     const saved = await api(selected.id ? "/notes/"+selected.id : "/notes",selected.id ? "PUT":"POST",data);
     notes = [saved,...notes.filter(n=>n.id!==saved.id)]; select(saved,true);
   } catch(e) { $("workspace-message").textContent = e.message; }
@@ -130,27 +167,101 @@ for(const button of document.querySelectorAll("[data-format]")) {
   button.onmousedown = event => event.preventDefault();
   button.onclick = () => format(button.dataset.format);
 }
+$("photo-upload").onclick = () => $("photo-file").click();
+$("photo-file").onchange = async () => {
+  const file = $("photo-file").files[0]; $("photo-file").value = "";
+  if (!file || busy || !selected) return;
+  setBusy(true);
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+    const scale = Math.min(1,1600/Math.max(bitmap.width,bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1,Math.round(bitmap.width*scale)); canvas.height = Math.max(1,Math.round(bitmap.height*scale));
+    canvas.getContext("2d").drawImage(bitmap,0,0,canvas.width,canvas.height);
+    let encoded;
+    for (const quality of [.88,.75,.60,.40]) {
+      encoded = canvas.toDataURL("image/jpeg",quality).split(",")[1];
+      if (encoded.length <= 1333332) break;
+    }
+    const photo = await api("/photos","POST",{data:encoded});
+    const input = $("body");
+    input.setRangeText(`\n![Photo](/api/photos/${photo.id})\n`,input.selectionStart,input.selectionEnd,"end");
+    markDirty();
+  } catch(e) { $("workspace-message").textContent=e.message; }
+  finally { bitmap?.close(); setBusy(false); }
+};
+$("note-link").onclick = () => {
+  const choices = notes.filter(n=>n.id!==selected?.id);
+  if (!choices.length) return;
+  const choice = prompt("Choose the number of the note to link:\n"+choices.map((n,i)=>`${i+1}. ${n.title || "Untitled"}`).join("\n"));
+  const note = choices[Number(choice)-1]; if(!note) return;
+  const label = (note.title || "Untitled").replace(/[\[\]\r\n]/g," ");
+  const input = $("body"); input.setRangeText(`[${label}](/note/${note.id})`,input.selectionStart,input.selectionEnd,"end"); input.focus();markDirty();
+};
 $("body").onkeydown = event => {
   if((event.ctrlKey || event.metaKey) && ["b","i"].includes(event.key.toLowerCase())) { event.preventDefault(); format(event.key.toLowerCase()==="b"?"bold":"italic"); }
 };
 function inline(parent, value) {
   // A deliberately small safe Markdown preview: text is never interpreted as HTML.
-  const rex = /(\*\*[^*]+\*\*|~~[^~]+~~|_[^_]+_|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  const rex = /(!\[[^\]]*\]\(\/api\/photos\/[a-f0-9-]{36}\)|\*\*[^*]+\*\*|~~[^~]+~~|_[^_]+_|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
   let start=0;
   for(const match of value.matchAll(rex)) {
     parent.append(document.createTextNode(value.slice(start,match.index)));
     const token=match[0]; let tag,content;
+    if(token.startsWith("![")) {
+      const image = document.createElement("img");
+      image.alt = token.slice(2,token.indexOf("]"));
+      image.src = token.slice(token.indexOf("(")+1,-1);
+      image.className = "note-photo";
+      parent.append(image); start=match.index+token.length; continue;
+    }
     if(token.startsWith("**")) {tag="strong";content=token.slice(2,-2);}
     else if(token.startsWith("~~")) {tag="s";content=token.slice(2,-2);}
     else if(token.startsWith("_")) {tag="em";content=token.slice(1,-1);}
     else if(token.startsWith("`")) {tag="code";content=token.slice(1,-1);}
-    else {tag="span";content=token.slice(1,token.indexOf("]"))+" ("+token.slice(token.indexOf("(")+1,-1)+")";}
+    else {
+      const label = token.slice(1,token.indexOf("]")); const destination = token.slice(token.indexOf("(")+1,-1);
+      const internal = destination.match(/^\/note\/([a-f0-9-]{36})$/);
+      if (internal) {
+        const link = document.createElement("button"); link.className = "link"; link.textContent = label;
+        link.onclick = () => { const note = notes.find(n=>n.id===internal[1]); if(note) select(note); else $("workspace-message").textContent="Linked note unavailable."; };
+        parent.append(link); start=match.index+token.length; continue;
+      }
+      tag="span";content=label+" ("+destination+")";
+    }
     const node=document.createElement(tag); node.textContent=content; parent.append(node); start=match.index+token.length;
   }
   parent.append(document.createTextNode(value.slice(start)));
 }
 function renderPreview() {
   const target=$("preview"); target.replaceChildren();
+  if (selected?.kind === "canvas") {
+    try {
+      const strokes = $("body").value ? JSON.parse($("body").value).strokes : [];
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns,"svg"); svg.classList.add("canvas-preview");
+      let minX=0,minY=0,maxX=100,maxY=100;
+      for (const item of strokes) {
+        if (!item.points?.length) continue;
+        for (const [x,y] of item.points) { minX=Math.min(minX,x); minY=Math.min(minY,y); maxX=Math.max(maxX,x); maxY=Math.max(maxY,y); }
+        const [x,y]=item.points[0], [u,v]=item.points[item.points.length-1];
+        let shape;
+        if (item.tool==="rectangle") {
+          shape=document.createElementNS(ns,"rect"); shape.setAttribute("x",Math.min(x,u)); shape.setAttribute("y",Math.min(y,v)); shape.setAttribute("width",Math.abs(u-x)); shape.setAttribute("height",Math.abs(v-y));
+        } else if(item.tool==="ellipse") {
+          shape=document.createElementNS(ns,"ellipse"); shape.setAttribute("cx",(x+u)/2);shape.setAttribute("cy",(y+v)/2);shape.setAttribute("rx",Math.abs(u-x)/2);shape.setAttribute("ry",Math.abs(v-y)/2);
+        } else {
+          shape=document.createElementNS(ns,"polyline"); shape.setAttribute("points",item.points.map(p=>p.join(",")).join(" "));
+        }
+        shape.setAttribute("stroke","#"+(item.color & 0xffffff).toString(16).padStart(6,"0"));
+        shape.setAttribute("stroke-width","3"); shape.setAttribute("stroke-linecap","round"); shape.setAttribute("fill","none"); svg.append(shape);
+      }
+      svg.setAttribute("viewBox",`${minX-10} ${minY-10} ${maxX-minX+20} ${maxY-minY+20}`);
+      target.append(svg);
+    } catch(e) { target.textContent = "Canvas could not be displayed."; }
+    return;
+  }
   let inFence=false;
   for(let line of $("body").value.split("\n")) {
     if(line.startsWith("```")) {inFence=!inFence;continue;}
