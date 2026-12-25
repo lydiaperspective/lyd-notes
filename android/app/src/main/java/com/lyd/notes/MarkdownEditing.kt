@@ -60,9 +60,10 @@ internal fun basicMarkdownShortcut(previous: TextFieldValue, next: TextFieldValu
 }
 
 internal object MarkdownVisualTransformation : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText = render(text, null)
-    fun atCaret(caret: Int): VisualTransformation = VisualTransformation { render(it, caret) }
-    private fun render(text: AnnotatedString, caret: Int?): TransformedText {
+    override fun filter(text: AnnotatedString): TransformedText = render(text, null,Color.Unspecified)
+    fun atCaret(caret: Int, linkColor: Color = Color.Unspecified): VisualTransformation = VisualTransformation { render(it, caret,linkColor) }
+    fun withLinkColor(color: Color): VisualTransformation = VisualTransformation { render(it,null,color) }
+    private fun render(text: AnnotatedString, caret: Int?, linkColor: Color): TransformedText {
         val raw = text.text
         val hidden = BooleanArray(raw.length)
         val replacements = mutableMapOf<Int, Char>()
@@ -87,11 +88,13 @@ internal object MarkdownVisualTransformation : VisualTransformation {
                         fontSize = (30 - (prefix - 2) * 2).coerceAtLeast(18).sp)))
                 }
                 if (heading == null) {
-                    val listMarker = Regex("^([-+*]) (?:\\[([ xX])\\] )?").find(line)
-                    if (listMarker != null) {
-                        replacements[start] = when (listMarker.groupValues[2]) { " " -> '☐'; "x", "X" -> '☑'; else -> '•' }
-                        // Keep the final space visible and remove only the extra task markers.
-                        for (i in start + 1 until start + listMarker.value.length - 1) hidden[i] = true
+                    val list = listPrefix(line)
+                    if (list != null) {
+                        val at = start + list.indent.length
+                        if (list.checked != null || list.marker.length == 1) {
+                            replacements[at] = when (list.checked) { " " -> '☐'; "x", "X" -> '☑'; else -> '•' }
+                            for (i in at+1 until start+list.length-1) hidden[i] = true
+                        }
                     }
                     val quote = Regex("^> ").find(line)
                     if (quote != null) replacements[start] = '│'
@@ -104,7 +107,7 @@ internal object MarkdownVisualTransformation : VisualTransformation {
                         "**", "__" -> SpanStyle(fontWeight = FontWeight.Bold)
                         "~~" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
                         "_", "*" -> SpanStyle(fontStyle = FontStyle.Italic)
-                        "[" -> SpanStyle(textDecoration = TextDecoration.Underline)
+                        "[" -> SpanStyle(color=linkColor,textDecoration = TextDecoration.Underline)
                         else -> SpanStyle(fontFamily = FontFamily.Monospace)
                     }
                     for (i in pair.start until pair.contentStart) hidden[i] = true

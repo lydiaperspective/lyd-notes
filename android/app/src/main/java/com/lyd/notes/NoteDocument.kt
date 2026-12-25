@@ -7,6 +7,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -148,7 +154,9 @@ internal fun CodePreview(code: String, language: String) {
 /** A single Markdown document presented as editable prose and dedicated code controls.
  * Selection is always expressed as offsets into the original Markdown for live sync. */
 @Composable
-internal fun NoteDocument(model: NotesModel, focusToken: Int, requestFocus: () -> Unit, sourceMode: Boolean) {
+internal fun NoteDocument(model: NotesModel, focusToken: Int, requestFocus: () -> Unit, sourceMode: Boolean,
+                          photoContent: @Composable (DocumentBlock.Photo) -> Unit,
+                          onFollow: (String) -> Unit) {
     val body = model.body
     val blocks = remember(body.text, sourceMode) {
         if (sourceMode) listOf(DocumentBlock.Prose(0, body.text.length)) else documentBlocks(body.text)
@@ -156,20 +164,61 @@ internal fun NoteDocument(model: NotesModel, focusToken: Int, requestFocus: () -
     val selected = blockAt(blocks, body.selection.start)
     val colors = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
-    for ((index, block) in blocks.withIndex()) key(index, block is DocumentBlock.Code) {
+    for ((index, block) in blocks.withIndex()) key(index, block::class) {
         val requester = remember { FocusRequester() }
         LaunchedEffect(focusToken) {
-            if (focusToken > 0 && selected == index) { requester.requestFocus(); keyboard?.show() }
+            if (focusToken > 0 && selected == index && (block is DocumentBlock.Prose || block is DocumentBlock.Code)) { requester.requestFocus(); keyboard?.show() }
         }
         when (block) {
             is DocumentBlock.Prose -> {
                 val field = body.slice(block.start, block.end)
+                val transformation = if (sourceMode) VisualTransformation.None else remember(field.selection, colors.primary) {
+                    if (field.selection.collapsed) MarkdownVisualTransformation.atCaret(field.selection.start,colors.primary)
+                    else MarkdownVisualTransformation.withLinkColor(colors.primary)
+                }
+                val links = remember(field.text,model.notes,sourceMode) {
+                    if(sourceMode) emptyList() else noteLinks(field.text).filter { model.linkedNote(it.destination) != null }
+                }
+                var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+                val display = remember(field.text,transformation) { transformation.filter(AnnotatedString(field.text)) }
+                val currentDisplay by rememberUpdatedState(display)
+                val currentLayout by rememberUpdatedState(layout)
+                val follow by rememberUpdatedState(onFollow)
+                val linkModifier = if(links.isEmpty() || model.busy) Modifier else Modifier.pointerInput(field.text,links) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                        val position = down.position - Offset(0f,3.dp.toPx())
+                        val hit = currentLayout?.let { linkAtPosition(it,currentDisplay.offsetMapping,links,position) }
+                        if(hit != null) {
+                            var moved = false
+                            while(true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id==down.id } ?: break
+                                if(event.changes.count { it.pressed } > 1 ||
+                                    (change.position-down.position).getDistance() > viewConfiguration.touchSlop) moved=true
+                                if(!change.pressed) {
+                                    if(!moved && change.uptimeMillis-down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
+                                        change.consume()
+                                        follow(hit.destination)
+                                    }
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
                 BasicTextField(field, onValueChange = { value ->
                     val previous = model.body
                     if (previous.text != body.text) return@BasicTextField
                     val adjusted = if (sourceMode || value.text == field.text) value else {
-                        val leading = if (index > 0 && !value.text.startsWith("\n")) "\n" else ""
-                        val trailing = if (index < blocks.lastIndex && !(leading + value.text).endsWith("\n")) "\n" else ""
+                        val before = blocks.getOrNull(index-1)
+                        val after = blocks.getOrNull(index+1)
+                        val needsLeading = before is DocumentBlock.Code || before is DocumentBlock.Table ||
+                            (before is DocumentBlock.Photo && (field.text.isEmpty() || field.text.startsWith("\n")))
+                        val needsTrailing = after is DocumentBlock.Code || after is DocumentBlock.Table ||
+                            (after is DocumentBlock.Photo && (field.text.isEmpty() || field.text.endsWith("\n")))
+                        val leading = if (needsLeading && !value.text.startsWith("\n")) "\n" else ""
+                        val trailing = if (needsTrailing && !(leading + value.text).endsWith("\n")) "\n" else ""
                         TextFieldValue(leading + value.text + trailing, TextRange(value.selection.start + leading.length,
                             value.selection.end + leading.length), value.composition?.let {
                             TextRange(it.start + leading.length, it.end + leading.length)
@@ -180,17 +229,14 @@ internal fun NoteDocument(model: NotesModel, focusToken: Int, requestFocus: () -
                         if (sourceMode) model.body = next else model.editBody(next)
                         if (!sourceMode && documentBlocks(model.body.text).size != blocks.size) requestFocus()
                     }
-                }, modifier = Modifier.fillMaxWidth().heightIn(min = 28.dp).focusRequester(requester)
+                }, modifier = Modifier.fillMaxWidth().heightIn(min = 28.dp).then(linkModifier).focusRequester(requester)
                     .onFocusChanged { state ->
                         if (state.isFocused && model.body.selection.start !in block.start..block.end)
                             model.body = model.body.copy(selection = TextRange(block.start + field.selection.start))
                     },
                     enabled = !model.busy, textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface,
                         fontSize = 17.sp, lineHeight = 26.sp), cursorBrush = SolidColor(colors.primary),
-                    visualTransformation = if (sourceMode) VisualTransformation.None else remember(field.selection) {
-                        if (field.selection.collapsed) MarkdownVisualTransformation.atCaret(field.selection.start)
-                        else MarkdownVisualTransformation
-                    },
+                    visualTransformation = transformation, onTextLayout = { layout = it },
                     decorationBox = { inner ->
                         Box(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                             if (body.text.isEmpty()) Text("Start writing…", color = colors.onSurfaceVariant,
@@ -198,6 +244,27 @@ internal fun NoteDocument(model: NotesModel, focusToken: Int, requestFocus: () -
                             inner()
                         }
                     })
+            }
+            is DocumentBlock.Photo -> photoContent(block)
+            is DocumentBlock.Table -> {
+                val table = block.data
+                fun apply(next: TextFieldValue) {
+                    if(model.body.text == body.text && next.text.length <= 250_000) model.body = next
+                }
+                RichTable(table,enabled=!model.busy,
+                    onCellFocus={ if(model.body.selection.start !in table.start until table.end)
+                        model.body=model.body.copy(selection=TextRange(table.start+1)) },
+                    onCellChange={ row,col,value ->
+                        val cells=table.cells.mapIndexed { r,existing ->
+                            if(r==row) existing.mapIndexed { c,old -> if(c==col) value else old } else existing
+                        }
+                        apply(replaceTable(body,table,cells,table.separators))
+                    },
+                    onResize={ col,width -> apply(resizeTableColumn(body,table,col,width)) },
+                    onAddRow={ apply(replaceTable(body,table,table.cells+listOf(List(table.widths.size){""}),table.separators)) },
+                    onAddColumn={ apply(replaceTable(body,table,
+                        table.cells.mapIndexed { row,values -> values+if(row==0) "Column ${values.size+1}" else "" },
+                        table.separators+"------------")) })
             }
             is DocumentBlock.Code -> {
                 val field = body.slice(block.contentStart, block.contentEnd)

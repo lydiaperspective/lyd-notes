@@ -405,7 +405,15 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         val id = api().uploadPhoto(encoded)
         val destination=if(isLocal) "photos/$id.jpg" else "/api/photos/$id"
         insertMarkdown("\n![Photo]($destination)\n")
-        notice = "Photo attached. Save the note to keep its link."
+        notice = "Photo attached."
+    }
+    fun removePhoto(photo: DocumentBlock.Photo): Boolean {
+        if(busy || screen!=Screen.EDIT) return false
+        val updated=removePhotoReference(body,photo)
+        if(updated==null) { notice="The photo moved. Hold it again to remove it.";return false }
+        markdownInput.reset()
+        body=updated
+        return true
     }
     suspend fun photo(id: String) = api().photo(id)
     fun noteLink(note: Note): String = if(isLocal) note.localName?.let(::encodedLocalLink) ?: "/note/${note.id}" else "/note/${note.id}"
@@ -488,6 +496,15 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     }
     fun save() = task {
         if (syncConflict) return@task
+        saveCurrent()
+    }
+    fun saveAndOpen(note: Note) = task {
+        if(syncConflict) return@task
+        if(dirty) saveCurrent()
+        val fresh=notes.find{it.id==note.id} ?: error("Linked note no longer exists.")
+        if(fresh.locked) unlockTarget=fresh else openInternal(fresh)
+    }
+    private suspend fun saveCurrent() {
         val saved = api().save(current, title, body.text, kind)
         notes = listOf(if (saved.locked) saved.copy(body = "") else saved) + notes.filterNot { it.id == saved.id }
         current = saved; title = saved.title
@@ -528,7 +545,10 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         authMode = if (status?.setupRequired == true) "setup" else "login"
     }
     fun editBody(value: TextFieldValue) {
-        if (value.text.length <= 250_000) body = markdownInput.edit(body, value)
+        if (value.text.length <= 250_000) {
+            val updated=markdownInput.edit(body,value)
+            if(updated.text.length<=250_000) body=updated else markdownInput.reset()
+        }
     }
     fun insertMarkdown(value: String) {
         val start = body.selection.min

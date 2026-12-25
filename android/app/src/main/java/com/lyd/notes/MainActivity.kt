@@ -492,17 +492,25 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
     var targetLink by remember { mutableStateOf<Note?>(null) }
     var reloadConflict by remember { mutableStateOf(false) }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { it?.let(model::addPhoto) }
-    val photoIds = remember(model.body.text) {
-        PHOTO_REFERENCE.findAll(model.body.text)
-            .map { it.groupValues[1] }.distinct().toList()
-    }
-    val bitmaps = remember(model.current?.id) { mutableStateMapOf<String, android.graphics.Bitmap>() }
-    LaunchedEffect(photoIds) {
+    val document = remember(model.body.text) { documentBlocks(model.body.text) }
+    val photoIds = remember(document) { document.filterIsInstance<DocumentBlock.Photo>().map { it.id }.distinct() }
+    val bitmaps = remember(model.editorGeneration) { mutableStateMapOf<String, android.graphics.Bitmap>() }
+    val failedPhotos = remember(model.editorGeneration) { mutableStateMapOf<String, Boolean>() }
+    var retryPhoto by remember { mutableIntStateOf(0) }
+    var removePhoto by remember { mutableStateOf<DocumentBlock.Photo?>(null) }
+    LaunchedEffect(photoIds,retryPhoto) {
+        bitmaps.keys.filter { it !in photoIds }.toList().forEach { bitmaps.remove(it) }
+        failedPhotos.keys.filter { it !in photoIds }.toList().forEach { failedPhotos.remove(it) }
         for (id in photoIds) if (id !in bitmaps) {
+            failedPhotos.remove(id)
             try { bitmaps[id] = model.photo(id) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (_: Exception) { /* Keep the Markdown reference if unavailable. */ }
+            catch (_: Exception) { failedPhotos[id]=true }
         }
+    }
+    val photoContent: @Composable (DocumentBlock.Photo) -> Unit = { photo ->
+        PhotoAttachment(photo,bitmaps[photo.id],failedPhotos[photo.id]==true,!model.busy,
+            onRetry={retryPhoto++},onRemove={removePhoto=photo})
     }
     var sourceMode by rememberSaveable { mutableStateOf(false) }
     var blockPicker by remember { mutableStateOf(false) }
@@ -510,11 +518,17 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
     var noteMenu by remember { mutableStateOf(false) }
     var focusToken by remember { mutableIntStateOf(0) }
     val scroll = rememberScrollState()
-    val codeSelected = remember(model.body.text, model.body.selection) {
-        documentBlocks(model.body.text).any { it is DocumentBlock.Code &&
-            model.body.selection.start in it.contentStart..it.contentEnd }
+    val blockSelected = remember(document,model.body.selection,sourceMode) {
+        !sourceMode && document.any {
+            when(it) {
+                is DocumentBlock.Code -> model.body.selection.start in it.contentStart..it.contentEnd
+                is DocumentBlock.Table -> model.body.selection.start in it.start+1 until it.end
+                is DocumentBlock.Photo -> model.body.selection.start in it.start+1 until it.end
+                is DocumentBlock.Prose -> false
+            }
+        }
     }
-    val canFormat = !model.busy && !model.preview && !codeSelected
+    val canFormat = !model.busy && !model.preview && !blockSelected
     val wordCount = remember(model.body.text) { Regex("\\S+").findAll(model.body.text).count() }
     fun focusBody() { focusToken++ }
     fun format(before: String, after: String = "") { model.format(before, after); focusBody() }
@@ -522,7 +536,18 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
         val next = paragraphStyle(model.body, marker)
         if (next.text.length <= 250_000) { model.body = next; focusBody() }
     }
-    fun follow(note: Note) { if (model.dirty) targetLink = note else model.open(note) }
+    fun follow(note: Note) {
+        if(note.id==model.current?.id) return
+        if(model.busy || model.syncing || model.dirty) targetLink=note else model.open(note)
+    }
+    // If autosave is already underway, navigate only after those edits are safely saved.
+    LaunchedEffect(targetLink,model.busy,model.syncing,model.dirty) {
+        val target=targetLink
+        if(target!=null && !model.busy && !model.syncing && !model.dirty) {
+            targetLink=null
+            model.open(model.notes.find { it.id==target.id } ?: target)
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -577,8 +602,9 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
             }
             if (model.preview) {
                 val color = MaterialTheme.colorScheme.onSurface.toArgb()
-                val parts = remember(model.body.text) { documentBlocks(model.body.text) }
-                for (block in parts) {
+                for (block in document) {
+                    if(block is DocumentBlock.Photo) { photoContent(block);continue }
+                    if(block is DocumentBlock.Table) { TablePreview(PreviewPart.Table(block.data.cells,block.data.widths));continue }
                     if (block is DocumentBlock.Code) {
                         CodePreview(model.body.text.substring(block.contentStart, block.contentEnd), block.language)
                         continue
@@ -618,10 +644,8 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                     }
                 }
             } else {
-                NoteDocument(model, focusToken, ::focusBody, sourceMode)
-                if (photoIds.any { it in bitmaps }) Row(Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    photoIds.forEach { id -> bitmaps[id]?.let { Image(it.asImageBitmap(), "Attached photo", Modifier.height(84.dp).widthIn(max = 140.dp)) } }
+                NoteDocument(model,focusToken,::focusBody,sourceMode,photoContent) { destination ->
+                    model.linkedNote(destination)?.let(::follow)
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -707,8 +731,21 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
     if (reloadConflict) Confirm("Reload server note?", "This discards the unsynced local draft.", { reloadConflict = false }) {
         reloadConflict = false; model.discardConflict()
     }
-    targetLink?.let { note -> Confirm("Open linked note?", "Discard unsaved changes before opening the linked note?",
-        { targetLink = null }) { targetLink = null; model.open(note) } }
+    removePhoto?.let { photo ->
+        Confirm("Remove photo?", "Remove this photo from the note?", {removePhoto=null}) {
+            removePhoto=null
+            if(model.removePhoto(photo)) focusBody()
+        }
+    }
+    targetLink?.let { note ->
+        if(model.dirty && !model.busy && !model.syncing) {
+            AlertDialog(onDismissRequest={targetLink=null}, title={Text("Open linked note?")},
+                text={Text(if(model.syncConflict) "Resolve the current sync conflict before opening another note."
+                    else "Save your changes before opening ${note.title.ifBlank { "Untitled" }}.")},
+                dismissButton={TextButton(onClick={targetLink=null}) { Text("Cancel") }},
+                confirmButton={TextButton(onClick={targetLink=null;model.saveAndOpen(note)},enabled=!model.syncConflict) {Text("Save & open")}})
+        }
+    }
 }
 
 @Composable

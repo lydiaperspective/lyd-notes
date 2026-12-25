@@ -8,6 +8,11 @@ internal sealed interface DocumentBlock {
     val start: Int
     val end: Int
     data class Prose(override val start: Int, override val end: Int) : DocumentBlock
+    data class Photo(override val start: Int, override val end: Int, val id: String, val alt: String) : DocumentBlock
+    data class Table(val data: TableData) : DocumentBlock {
+        override val start get() = data.start
+        override val end get() = data.end
+    }
     data class Code(
         override val start: Int, override val end: Int,
         val contentStart: Int, val contentEnd: Int,
@@ -15,6 +20,8 @@ internal sealed interface DocumentBlock {
         val marker: String, val language: String
     ) : DocumentBlock
 }
+
+private val attachedPhoto = Regex("(?<!\\\\)!\\[([^]\\r\\n]*)]\\((?:/api/photos/|photos/)([a-f0-9-]{36})(?:\\.jpg)?\\)")
 
 private val openingFence = Regex("^ {0,3}(`{3,}|~{3,})(.*)$")
 
@@ -54,6 +61,26 @@ internal fun documentBlocks(text: String): List<DocumentBlock> {
             // editor so the user can finish the fence. Do not misidentify a nested opener.
             if (found) continue else break
         }
+        // Recognize tables and app-owned photo references only outside fenced code.
+        val table = markdownTableAt(text,offset)
+        if (table != null) {
+            blocks += DocumentBlock.Prose(proseStart,offset)
+            blocks += DocumentBlock.Table(table)
+            proseStart = table.end
+            offset = table.end+1
+            continue
+        }
+        if ("![" in line && !line.startsWith("    ") && !line.startsWith("\t")) {
+            val code = inlinePairs(line).filter { it.opening == "`" }
+            for (matchPhoto in attachedPhoto.findAll(line)) {
+                if (code.any { matchPhoto.range.first in it.start until it.end }) continue
+                val start = offset+matchPhoto.range.first
+                val end = offset+matchPhoto.range.last+1
+                blocks += DocumentBlock.Prose(proseStart,start)
+                blocks += DocumentBlock.Photo(start,end,matchPhoto.groupValues[2],matchPhoto.groupValues[1])
+                proseStart = end
+            }
+        }
         offset = lineEnd + 1
     }
     blocks += DocumentBlock.Prose(proseStart, text.length)
@@ -62,8 +89,12 @@ internal fun documentBlocks(text: String): List<DocumentBlock> {
 
 internal fun blockAt(blocks: List<DocumentBlock>, cursor: Int): Int {
     val code = blocks.indexOfFirst { it is DocumentBlock.Code && cursor in it.contentStart..it.contentEnd }
-    return if (code >= 0) code else blocks.indexOfFirst { it is DocumentBlock.Prose && cursor in it.start..it.end }
-        .takeIf { it >= 0 } ?: blocks.indexOfFirst { cursor in it.start..it.end }.coerceAtLeast(0)
+    if (code >= 0) return code
+    val prose = blocks.indexOfFirst { it is DocumentBlock.Prose && cursor in it.start..it.end }
+    if (prose >= 0) return prose
+    // Photos and tables have their own controls and must not receive prose focus.
+    return blocks.indexOfFirst { it is DocumentBlock.Prose && it.start >= cursor }
+        .takeIf { it >= 0 } ?: blocks.indexOfLast { it is DocumentBlock.Prose }.coerceAtLeast(0)
 }
 
 internal fun insertCodeBlock(body: TextFieldValue): TextFieldValue {
@@ -136,4 +167,17 @@ internal fun indentCode(value: TextFieldValue, spaces: Int): TextFieldValue {
     positions.asReversed().forEach { text.insert(it, indent) }
     fun move(offset: Int) = offset + positions.count { it <= offset } * indent.length
     return TextFieldValue(text.toString(), TextRange(move(value.selection.start), move(value.selection.end)))
+}
+
+/** Remove precisely the held image reference, not the shared JPEG or another occurrence. */
+internal fun removePhotoReference(body: TextFieldValue, photo: DocumentBlock.Photo): TextFieldValue? {
+    if (documentBlocks(body.text).none { it == photo }) return null
+    val lineStart = body.text.lastIndexOf('\n', photo.start-1)+1
+    val lineEnd = body.text.indexOf('\n',photo.end).let { if (it<0) body.text.length else it }
+    val standalone = body.text.substring(lineStart,photo.start).isBlank() &&
+        body.text.substring(photo.end,lineEnd).isBlank()
+    val start = if (standalone) lineStart else photo.start
+    val end = if (standalone) (lineEnd+1).coerceAtMost(body.text.length) else photo.end
+    val text = body.text.removeRange(start,end)
+    return TextFieldValue(text,remapSelection(body.text,text,body.selection))
 }
