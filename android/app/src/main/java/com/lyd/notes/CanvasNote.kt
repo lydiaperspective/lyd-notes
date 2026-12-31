@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -24,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -36,6 +38,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -50,18 +53,18 @@ private data class PenOptions(val width: Float, val opacity: Float, val pressure
 private val inkColors = listOf(0xFF202124,0xFFF3F4EE,0xFF4776E6,0xFF40BDA4,0xFFD65475,0xFFE9A93E,0xFF9164D8,0xFFDC4437).map { it.toInt() }
 
 @Composable
-internal fun CanvasNoteEditor(model: NotesModel, fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit, onDelete: () -> Unit) {
+internal fun CanvasNoteEditor(model: NotesModel, fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit, onDelete: () -> Unit, onBack: () -> Unit) {
     val status=when { model.busy -> "Saving…"; model.dirty -> "Unsaved"; model.current==null -> "Draft"; else -> "Saved" }
     CanvasStudio(model.body.text, { model.body.text }, { model.body=TextFieldValue(it) }, model.busy,
         status, fullscreen, onFullscreenChange, { model.save() }, title=model.title,
-        onTitleChange={ model.title=it }, onDelete=onDelete.takeIf { model.current!=null })
+        onTitleChange={ model.title=it }, onDelete=onDelete.takeIf { model.current!=null }, onBack=onBack)
 }
 
 @Composable
 internal fun CanvasStudio(body: String, readBody: () -> String, onBodyChange: (String) -> Unit,
     busy: Boolean, status: String, fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit,
     onSave: () -> Unit, title: String? = null, onTitleChange: (String) -> Unit = {},
-    onDelete: (() -> Unit)? = null, embedded: Boolean = false) {
+    onDelete: (() -> Unit)? = null, embedded: Boolean = false, onBack: (() -> Unit)? = null) {
     val darkTheme=isSystemInDarkTheme()
     val defaultPaper=remember { CanvasPaper.fresh(darkTheme) }
     val parsed=remember(body) { readCanvas(body,defaultPaper) }
@@ -80,10 +83,13 @@ internal fun CanvasStudio(body: String, readBody: () -> String, onBodyChange: (S
     var pressure by rememberSaveable { mutableStateOf(true) }
     var sensitivity by rememberSaveable { mutableStateOf(.65f) }
     var stabilize by rememberSaveable { mutableStateOf(false) }
-    var fingerDraw by rememberSaveable { mutableStateOf(false) }
+    // Phones are normally touch-only; keep stylus-first behavior on tablets.
+    val phone = LocalConfiguration.current.smallestScreenWidthDp < 600
+    var fingerDraw by rememberSaveable { mutableStateOf(phone) }
     var collapsed by rememberSaveable { mutableStateOf(false) }
     var rightRail by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf("") }
+    var moreTools by remember { mutableStateOf(false) }
     var pan by remember { mutableStateOf(Offset.Zero) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var rotation by remember { mutableFloatStateOf(0f) }
@@ -139,42 +145,61 @@ internal fun CanvasStudio(body: String, readBody: () -> String, onBodyChange: (S
         }
     }
     val toolItems=listOf("pen" to "Pen","marker" to "Marker","line" to "Line","rectangle" to "Box","ellipse" to "Oval","eraser" to "Erase","pan" to "Pan")
-    Column(Modifier.fillMaxSize().then(if(fullscreen) Modifier else Modifier.padding(8.dp))) {
+    val colors=MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().background(colors.surface)) {
         if(!fullscreen && title != null) {
-            Row(Modifier.fillMaxWidth().padding(bottom=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(title,{ if(it.length<=250) onTitleChange(it) },label={ Text("Canvas title") },singleLine=true,
-                    modifier=Modifier.weight(1f),enabled=!busy)
-                FilledTonalButton(onClick={onFullscreenChange(true)},enabled=!busy) { Text("Full screen") }
+            Row(Modifier.fillMaxWidth().heightIn(min=52.dp).padding(end=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                if(onBack!=null) WorkspaceIconButton("back","Back to notes",enabled=!busy,onClick=onBack)
+                BasicTextField(title,{ if(it.length<=250) onTitleChange(it) },singleLine=true,
+                    textStyle=MaterialTheme.typography.titleLarge.copy(color=colors.onSurface),
+                    cursorBrush=SolidColor(colors.primary),modifier=Modifier.weight(1f),enabled=!busy,
+                    decorationBox={ inner ->
+                        Box {
+                            if(title.isBlank()) Text("Untitled canvas",style=MaterialTheme.typography.titleLarge,color=colors.onSurfaceVariant)
+                            inner()
+                        }
+                    })
+                WorkspaceIconButton("expand","Full screen",enabled=!busy) { onFullscreenChange(true) }
             }
+            HorizontalDivider(color=colors.outlineVariant)
         }
         if(parsed==null) Text("This drawing could not be read. Editing is disabled to preserve its data.",color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
         if(error.isNotEmpty()) Text(error,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
         Row(Modifier.weight(1f).fillMaxWidth()) {
             @Composable fun Rail() {
-                Surface(Modifier.width(70.dp).fillMaxHeight(),color=MaterialTheme.colorScheme.surfaceContainer) {
-                    Column(Modifier.fillMaxSize().padding(horizontal=4.dp,vertical=4.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                        RailButton(if(fullscreen) "exit" else "expand",if(fullscreen) "Exit" else "Full",false,true,
-                            if(fullscreen) "Exit full screen" else "Enter full screen") { onFullscreenChange(!fullscreen) }
+                Surface(Modifier.width(56.dp).fillMaxHeight(),color=colors.surfaceContainer) {
+                    Column(Modifier.fillMaxSize().padding(horizontal=4.dp,vertical=4.dp),
+                        horizontalAlignment=Alignment.CenterHorizontally) {
+                        if(fullscreen) RailButton("exit","Exit",false,true,"Exit full screen") { onFullscreenChange(false) }
                         RailButton("collapse","Hide",false,true,"Collapse toolbar") { collapsed=true }
-                        HorizontalDivider(Modifier.padding(vertical=3.dp),color=MaterialTheme.colorScheme.outlineVariant)
-                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally,
-                            verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                        HorizontalDivider(Modifier.padding(vertical=3.dp),color=colors.outlineVariant)
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally) {
                             toolItems.forEach { (key,label) ->
                                 RailButton(key,label,tool==key,editable) { tool=key }
                             }
-                            HorizontalDivider(Modifier.padding(vertical=3.dp),color=MaterialTheme.colorScheme.outlineVariant)
+                            HorizontalDivider(Modifier.padding(vertical=3.dp),color=colors.outlineVariant)
                             ColorRailButton(color) { dialog="ink" }
-                            RailButton("settings","Pen setup",false,editable,"Pen settings") { dialog="pen" }
-                            RailButton("grid","Paper",false,editable,"Paper settings") { dialog="paper" }
-                            RailButton("hand",if(fingerDraw) "Finger" else "Pen only",fingerDraw,true,"Toggle finger drawing") { fingerDraw=!fingerDraw }
-                            RailButton("fit","Fit",false,true,"Fit drawing to screen") { fitView() }
-                            RailButton("reset","Reset",false,true,"Reset canvas view") { resetView() }
-                            RailButton("flip","Side",false,true,"Move toolbar to other side") { rightRail=!rightRail }
+                            RailButton("hand","Touch",fingerDraw,true,
+                                if(fingerDraw) "Finger drawing enabled; tap for pen only" else "Pen only; tap to enable finger drawing") { fingerDraw=!fingerDraw }
                         }
-                        HorizontalDivider(Modifier.padding(vertical=3.dp),color=MaterialTheme.colorScheme.outlineVariant)
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center) {
-                            RailButton("undo","",false,undo.isNotEmpty()&&editable,"Undo",Modifier.width(30.dp)) { undoStroke() }
-                            RailButton("redo","",false,redo.isNotEmpty()&&editable,"Redo",Modifier.width(30.dp)) { redoStroke() }
+                        HorizontalDivider(Modifier.padding(vertical=3.dp),color=colors.outlineVariant)
+                        Box {
+                            RailButton("more","More",false,true,"More drawing tools") { moreTools=true }
+                            DropdownMenu(expanded=moreTools,onDismissRequest={moreTools=false}) {
+                                DropdownMenuItem(text={Text("Pen settings")},leadingIcon={ToolGlyph("settings",colors.onSurfaceVariant)},
+                                    enabled=editable,onClick={moreTools=false;dialog="pen"})
+                                DropdownMenuItem(text={Text("Paper style")},leadingIcon={ToolGlyph("grid",colors.onSurfaceVariant)},
+                                    enabled=editable,onClick={moreTools=false;dialog="paper"})
+                                HorizontalDivider()
+                                DropdownMenuItem(text={Text("Fit drawing")},leadingIcon={ToolGlyph("fit",colors.onSurfaceVariant)},onClick={moreTools=false;fitView()})
+                                DropdownMenuItem(text={Text("Reset view")},leadingIcon={ToolGlyph("reset",colors.onSurfaceVariant)},onClick={moreTools=false;resetView()})
+                                DropdownMenuItem(text={Text("Move toolbar to ${if(rightRail) "left" else "right"}")},leadingIcon={ToolGlyph("flip",colors.onSurfaceVariant)},
+                                    onClick={moreTools=false;rightRail=!rightRail})
+                                if(!fullscreen && onDelete!=null) {
+                                    HorizontalDivider()
+                                    DropdownMenuItem(text={Text("Delete note",color=colors.error)},enabled=!busy,onClick={moreTools=false;onDelete()})
+                                }
+                            }
                         }
                     }
                 }
@@ -275,36 +300,34 @@ internal fun CanvasStudio(body: String, readBody: () -> String, onBodyChange: (S
                     Surface(Modifier.align(if(rightRail) Alignment.TopEnd else Alignment.TopStart).padding(8.dp),shape=RoundedCornerShape(14.dp),shadowElevation=4.dp,
                         color=MaterialTheme.colorScheme.surfaceContainer) {
                         Row(Modifier.padding(3.dp),verticalAlignment=Alignment.CenterVertically) {
-                            RailButton("tools","",false,true,"Show toolbar",Modifier.width(45.dp)) { collapsed=false }
-                            if(fullscreen) RailButton("exit","",false,true,"Exit full screen",Modifier.width(45.dp)) { onFullscreenChange(false) }
+                            RailButton("tools","",false,true,"Show toolbar",Modifier.width(48.dp)) { collapsed=false }
+                            if(fullscreen) RailButton("exit","",false,true,"Exit full screen",Modifier.width(48.dp)) { onFullscreenChange(false) }
                         }
                     }
                 }
             }
             if(!collapsed&&rightRail) Rail()
         }
-        // Keep the primary action outside the scrollable/collapsible tool rail.
-        Surface(Modifier.fillMaxWidth(),color=MaterialTheme.colorScheme.surfaceContainer) {
+        // Undo, redo and Save remain visible with the rail open or collapsed.
+        Surface(Modifier.fillMaxWidth(),color=colors.surfaceContainer) {
             Column {
-                HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
-                Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),
-                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                HorizontalDivider(color=colors.outlineVariant)
+                Row(Modifier.fillMaxWidth().padding(start=4.dp,end=8.dp,top=2.dp,bottom=2.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                    WorkspaceIconButton("undo","Undo",enabled=undo.isNotEmpty()&&editable) { undoStroke() }
+                    WorkspaceIconButton("redo","Redo",enabled=redo.isNotEmpty()&&editable) { redoStroke() }
                     Column(Modifier.weight(1f)) {
                         Text(status,style=MaterialTheme.typography.labelMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
-                        Text("${(zoom*100).roundToInt()}% zoom",style=MaterialTheme.typography.labelSmall,
-                            color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${toolItems.firstOrNull { it.first==tool }?.second.orEmpty()} · ${(zoom*100).roundToInt()}%",
+                            style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
                     }
                     Button(onClick={
                         if(latestReadBody().isNotBlank() || apply(document)) onSave()
-                    },enabled=editable) {
-                        Text(if(busy) "Saving…" else if(embedded) "Save & close" else "Save drawing")
+                    },enabled=editable,modifier=Modifier.heightIn(min=48.dp),contentPadding=PaddingValues(horizontal=14.dp)) {
+                        Text(if(busy) "Saving…" else if(embedded) "Save & close" else "Save")
                     }
                 }
             }
-        }
-        if(!fullscreen) Row(Modifier.fillMaxWidth().padding(top=6.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text("Two fingers to pan, zoom and rotate",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            if(onDelete!=null) TextButton(onClick=onDelete,enabled=!busy) { Text("Delete") }
         }
     }
     if(dialog=="ink") InkDialog(color, { color=it;dialog="" }, { dialog="" })
@@ -361,7 +384,7 @@ internal fun DrawScope.drawInk(stroke: DrawingStroke) {
 private fun RailButton(icon: String,label: String,selected: Boolean,enabled: Boolean,description: String=label,modifier: Modifier=Modifier.fillMaxWidth(),action: () -> Unit) {
     val colors=MaterialTheme.colorScheme
     val tint=if(selected) colors.onPrimaryContainer else colors.onSurfaceVariant
-    Surface(onClick=action,enabled=enabled,modifier=modifier.height(if(label.isEmpty()) 38.dp else 52.dp).semantics { contentDescription=description },
+    Surface(onClick=action,enabled=enabled,modifier=modifier.height(48.dp).semantics { contentDescription=description },
         color=if(selected) colors.primaryContainer else Color.Transparent,shape=RoundedCornerShape(12.dp)) {
         Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
             ToolGlyph(icon,tint.copy(alpha=if(enabled) 1f else .38f))
@@ -372,7 +395,7 @@ private fun RailButton(icon: String,label: String,selected: Boolean,enabled: Boo
 
 @Composable
 private fun ColorRailButton(color: Int,action: () -> Unit) {
-    Surface(onClick=action,modifier=Modifier.fillMaxWidth().height(52.dp).semantics { contentDescription="Ink color" },shape=RoundedCornerShape(12.dp),color=Color.Transparent) {
+    Surface(onClick=action,modifier=Modifier.fillMaxWidth().height(48.dp).semantics { contentDescription="Ink color" },shape=RoundedCornerShape(12.dp),color=Color.Transparent) {
         Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
             Box(Modifier.size(25.dp).background(Color(color),CircleShape).border(1.dp,MaterialTheme.colorScheme.outline,CircleShape))
             Text("Ink",fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -381,13 +404,32 @@ private fun ColorRailButton(color: Int,action: () -> Unit) {
 }
 
 @Composable
-private fun ToolGlyph(name:String,tint:Color) {
+internal fun ToolGlyph(name:String,tint:Color) {
     Canvas(Modifier.size(23.dp)) {
         val u=size.width/24f;fun p(x:Float,y:Float)=Offset(x*u,y*u)
         fun l(x:Float,y:Float,a:Float,b:Float,w:Float=1.8f)=drawLine(tint,p(x,y),p(a,b),w*u,cap=StrokeCap.Round)
         fun poly(points: List<Offset>) { val path=Path().apply { moveTo(points.first().x,points.first().y);points.drop(1).forEach { lineTo(it.x,it.y) } };drawPath(path,tint,style=Stroke(1.8f*u,cap=StrokeCap.Round,join=StrokeJoin.Round)) }
         fun rect(x:Float,y:Float,w:Float,h:Float) { drawRect(tint,p(x,y),Size(w*u,h*u),style=Stroke(1.8f*u)) }
         when(name) {
+            "back" -> {poly(listOf(p(12f,4f),p(4f,12f),p(12f,20f)));l(4f,12f,21f,12f)}
+            "search" -> {drawCircle(tint,6f*u,p(10f,10f),style=Stroke(1.8f*u));l(15f,15f,21f,21f)}
+            "plus" -> {l(12f,4f,12f,20f);l(4f,12f,20f,12f)}
+            "close" -> {l(5f,5f,19f,19f);l(19f,5f,5f,19f)}
+            "more" -> {for(y in listOf(5f,12f,19f)) drawCircle(tint,1.7f*u,p(12f,y))}
+            "check" -> poly(listOf(p(4f,12f),p(9f,17f),p(20f,6f)))
+            "lock" -> {rect(5f,10f,14f,11f);drawArc(tint,180f,180f,false,p(8f,2f),Size(8*u,12*u),style=Stroke(1.8f*u));l(12f,14f,12f,17f)}
+            "note" -> {poly(listOf(p(5f,3f),p(15f,3f),p(20f,8f),p(20f,21f),p(5f,21f),p(5f,3f)));poly(listOf(p(15f,3f),p(15f,8f),p(20f,8f)));l(8f,12f,17f,12f);l(8f,16f,15f,16f)}
+            "archive" -> {rect(3f,3f,18f,5f);rect(5f,8f,14f,13f);l(10f,12f,14f,12f)}
+            "tag" -> {poly(listOf(p(3f,3f),p(12f,3f),p(22f,13f),p(13f,22f),p(3f,12f),p(3f,3f)));drawCircle(tint,1.7f*u,p(8f,8f))}
+            "pin" -> {poly(listOf(p(8f,3f),p(16f,3f),p(15f,10f),p(19f,14f),p(5f,14f),p(9f,10f),p(8f,3f)));l(12f,14f,12f,21f)}
+            "trash" -> {l(4f,6f,20f,6f);l(9f,3f,15f,3f);poly(listOf(p(6f,6f),p(7f,21f),p(17f,21f),p(18f,6f)));l(10f,10f,10f,18f);l(14f,10f,14f,18f)}
+            "task" -> {rect(3f,3f,18f,18f);poly(listOf(p(6f,12f),p(10f,16f),p(18f,7f)))}
+            "list","number" -> {for(y in listOf(5f,12f,19f)){drawCircle(tint,1.4f*u,p(4f,y));l(8f,y,21f,y)}}
+            "quote" -> {for(x in listOf(4f,14f)){rect(x,5f,6f,6f);l(x+6f,11f,x+2f,18f)}}
+            "divider" -> l(3f,12f,21f,12f)
+            "code" -> {poly(listOf(p(8f,6f),p(2f,12f),p(8f,18f)));poly(listOf(p(16f,6f),p(22f,12f),p(16f,18f)));l(14f,4f,10f,20f)}
+            "photo" -> {rect(3f,3f,18f,18f);drawCircle(tint,2f*u,p(8f,8f));poly(listOf(p(3f,18f),p(11f,10f),p(16f,15f),p(19f,12f),p(21f,14f)))}
+            "link" -> {poly(listOf(p(11f,8f),p(15f,4f),p(19f,4f),p(21f,7f),p(21f,10f),p(17f,14f)));poly(listOf(p(13f,16f),p(9f,20f),p(5f,20f),p(3f,17f),p(3f,14f),p(7f,10f)));l(9f,15f,15f,9f)}
             "pen" -> {poly(listOf(p(5f,19f),p(7f,13f),p(17f,3f),p(21f,7f),p(11f,17f),p(5f,19f)));l(15f,5f,19f,9f)}
             "marker" -> {poly(listOf(p(4f,18f),p(7f,11f),p(16f,2f),p(22f,8f),p(13f,17f),p(4f,18f)));l(3f,22f,15f,22f,3f)}
             "line" -> l(4f,20f,20f,4f)
@@ -395,6 +437,7 @@ private fun ToolGlyph(name:String,tint:Color) {
             "ellipse" -> drawOval(tint,p(3f,5f),Size(18*u,14*u),style=Stroke(1.8f*u))
             "eraser" -> {poly(listOf(p(3f,14f),p(12f,4f),p(21f,12f),p(14f,20f),p(9f,20f),p(3f,14f)));l(8f,10f,17f,18f);l(14f,20f,22f,20f)}
             "pan" -> {l(12f,2f,12f,22f);l(2f,12f,22f,12f);poly(listOf(p(8f,6f),p(12f,2f),p(16f,6f)));poly(listOf(p(8f,18f),p(12f,22f),p(16f,18f)));poly(listOf(p(6f,8f),p(2f,12f),p(6f,16f)));poly(listOf(p(18f,8f),p(22f,12f),p(18f,16f)))}
+            "gear" -> {drawCircle(tint,7f*u,p(12f,12f),style=Stroke(1.8f*u));drawCircle(tint,2.5f*u,p(12f,12f),style=Stroke(1.8f*u));for(i in 0..7){val angle=i*PI/4;val x=cos(angle).toFloat();val y=sin(angle).toFloat();l(12f+7f*x,12f+7f*y,12f+10f*x,12f+10f*y,2.8f)}}
             "settings" -> {for(y in listOf(5f,12f,19f))l(3f,y,21f,y);for((x,y) in listOf(8f to 5f,16f to 12f,10f to 19f))drawCircle(tint,2.8f*u,p(x,y))}
             "grid" -> {rect(3f,3f,18f,18f);for(n in listOf(9f,15f)){l(n,3f,n,21f);l(3f,n,21f,n)}}
             "hand" -> {poly(listOf(p(8f,13f),p(8f,4f),p(11f,4f),p(11f,11f),p(13f,7f),p(16f,8f),p(19f,11f),p(19f,17f),p(15f,21f),p(10f,21f),p(4f,13f),p(6f,11f),p(8f,13f)))}

@@ -29,13 +29,20 @@ internal fun DrawingCard(data: String, editable: Boolean, onEdit: () -> Unit, on
     val document = remember(data) { readCanvas(data) }
     val shape = RoundedCornerShape(14.dp)
     var remove by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     Surface(Modifier.fillMaxWidth(),shape=shape,color=MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation=1.dp) {
         Column {
-            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
-                Text("Handwriting & drawing",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
-                if(editable && document!=null) TextButton(onClick=onEdit) { Text("Edit") }
-                if(editable) TextButton(onClick={remove=true}) { Text("Remove") }
+            Row(Modifier.fillMaxWidth().padding(start=12.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                Text("Drawing",Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
+                if(editable && document!=null) WorkspaceIconButton("pen","Edit drawing",onClick=onEdit)
+                if(editable) Box {
+                    WorkspaceIconButton("more","Drawing actions") { menu=true }
+                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                        DropdownMenuItem(text={Text("Remove drawing",color=MaterialTheme.colorScheme.error)},
+                            onClick={menu=false;remove=true})
+                    }
+                }
             }
             if(document==null) Text("This drawing cannot be read. Its original data is preserved.",
                 Modifier.padding(12.dp),color=MaterialTheme.colorScheme.error)

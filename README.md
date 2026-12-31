@@ -247,3 +247,13 @@ On Android, enter the account password for a locked note, select **Enable biomet
 Portrait canvas and handwriting editors now preserve the Android status and navigation areas, with display-cutout-aware padding plus 6 dp at the top and 8 dp at the bottom. Landscape full-screen drawing remains immersive.
 
 The Android drawing studio keeps a labeled **Save drawing** (or **Save & close** for handwriting blocks) button in the bottom action bar, outside the collapsible tool rail. It remains available in both full-screen and normal canvas views.
+
+
+## Compact Android workspace (v0.8.0)
+
+- On phones, the notes list and editor use their own compact headers instead of a second app bar. On tablets and large windows the two-pane layout remains available, with an editor focus toggle.
+- Search and the filter menu share a row. The filter menu contains archive and tags; the current filter and note count appear in the list header. A single **New** action offers text and canvas notes. Long-press a note or tap its overflow icon for actions. The list preserves search, filters and scroll position as you navigate.
+- The editor has a single keyboard-adjacent action bar with fixed **Insert** (+) and **Save** controls. Bold, italic, strikethrough and paragraph style fit in the middle; only those formatting controls scroll in unusually narrow windows. Use the top overflow menu for Markdown source, tags, widgets and settings. Insert actions use a compact grid where space permits.
+- The drawing rail is 56 dp wide, with 48 dp touch targets. Undo, redo and Save remain in the bottom bar even with tools hidden. More contains paper, pen settings, fit/reset view and toolbar position. **Touch** switches finger drawing on or off; phones start with finger drawing enabled and tablets remain stylus-first. Full-screen portrait mode still respects the status and navigation bars.
+
+The changes are Android presentation-only; the existing storage, live-editing and WebUI formats remain compatible.
