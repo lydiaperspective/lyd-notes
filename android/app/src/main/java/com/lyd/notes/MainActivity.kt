@@ -71,12 +71,28 @@ import org.commonmark.renderer.html.HtmlRenderer
 import java.text.DateFormat
 import java.util.Date
 
-private val light = lightColorScheme(primary = Color(0xFF006E59), secondary = Color(0xFF4B6358),
-    background = Color(0xFFF5F7F3), surface = Color(0xFFFDFDF9), primaryContainer = Color(0xFFBEECDD),
-    surfaceVariant = Color(0xFFE7EEE9), outlineVariant = Color(0xFFD0DED5))
-private val dark = darkColorScheme(primary = Color(0xFF8BD7BA), secondary = Color(0xFFB0CCBE),
-    background = Color(0xFF17211E), surface = Color(0xFF1D2925), primaryContainer = Color(0xFF245344),
-    surfaceVariant = Color(0xFF293B33), outlineVariant = Color(0xFF3B5148))
+private val light = lightColorScheme(
+    primary = Color(0xFF006E59), onPrimary = Color.White,
+    primaryContainer = Color(0xFFBEECDD), onPrimaryContainer = Color(0xFF063C2E),
+    secondary = Color(0xFF4B6358), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD9E8DE), onSecondaryContainer = Color(0xFF253C31),
+    background = Color(0xFFF5F7F3), onBackground = Color(0xFF19241F),
+    surface = Color(0xFFFDFDF9), onSurface = Color(0xFF19241F),
+    surfaceVariant = Color(0xFFE7EEE9), onSurfaceVariant = Color(0xFF46554D),
+    surfaceContainerLow = Color(0xFFF3F6F1), surfaceContainer = Color(0xFFEDF2ED),
+    surfaceContainerHigh = Color(0xFFE5ECE6), surfaceContainerHighest = Color(0xFFDCE6DF),
+    outline = Color(0xFF77867D), outlineVariant = Color(0xFFD0DED5))
+private val dark = darkColorScheme(
+    primary = Color(0xFF8BD7BA), onPrimary = Color(0xFF00382B),
+    primaryContainer = Color(0xFF245344), onPrimaryContainer = Color(0xFFC6F5E2),
+    secondary = Color(0xFFB0CCBE), onSecondary = Color(0xFF23392F),
+    secondaryContainer = Color(0xFF30483C), onSecondaryContainer = Color(0xFFD4E9DD),
+    background = Color(0xFF121A17), onBackground = Color(0xFFE3EBE5),
+    surface = Color(0xFF17211D), onSurface = Color(0xFFE3EBE5),
+    surfaceVariant = Color(0xFF293B33), onSurfaceVariant = Color(0xFFB8CABF),
+    surfaceContainerLow = Color(0xFF1C2722), surfaceContainer = Color(0xFF232F29),
+    surfaceContainerHigh = Color(0xFF2D3B34), surfaceContainerHighest = Color(0xFF35463D),
+    outline = Color(0xFF83988B), outlineVariant = Color(0xFF3B5148))
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<NotesModel>()
