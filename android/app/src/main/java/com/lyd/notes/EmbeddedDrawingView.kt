@@ -2,6 +2,7 @@ package com.lyd.notes
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -86,15 +87,21 @@ internal fun InlineDrawingDialog(model: NotesModel) {
     Dialog(onDismissRequest={close()},properties=DialogProperties(usePlatformDefaultWidth=false,
         decorFitsSystemWindows=false,dismissOnClickOutside=false)) {
         val view=LocalView.current
-        DisposableEffect(view) {
+        val portrait=portraitCanvasWindow()
+        val dark=isSystemInDarkTheme()
+        DisposableEffect(view,portrait,dark) {
             val window=(view.parent as? DialogWindowProvider)?.window
             val controller=window?.let { WindowCompat.getInsetsController(it,it.decorView) }
             controller?.systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller?.hide(WindowInsetsCompat.Type.systemBars())
+            if (portrait) {
+                controller?.isAppearanceLightStatusBars = !dark
+                controller?.isAppearanceLightNavigationBars = !dark
+                controller?.show(WindowInsetsCompat.Type.systemBars())
+            } else controller?.hide(WindowInsetsCompat.Type.systemBars())
             onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
         }
         Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background) {
-            Column {
+            Column(Modifier.fillMaxSize().canvasSafeDrawing(portrait)) {
                 if(blocked) Surface(color=MaterialTheme.colorScheme.errorContainer) {
                     Column(Modifier.fillMaxWidth().padding(12.dp)) {
                         Text("Could not apply this drawing. It may have changed on another device, or the note is at its size limit.")
@@ -104,7 +111,7 @@ internal fun InlineDrawingDialog(model: NotesModel) {
                 }
                 Box(Modifier.weight(1f)) {
                     CanvasStudio(session.draft,{model.drawingSession?.draft.orEmpty()},model::updateDrawing,model.busy,
-                        "Handwriting · tap Done to apply",true,{close()},
+                        "Handwriting",true,{close()},
                         { if(!model.finishDrawing()) blocked=true },embedded=true)
                 }
             }

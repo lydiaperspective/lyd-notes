@@ -490,17 +490,44 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     }
     fun open(note: Note?) {
         if (busy || syncing) return
-        if (note?.locked == true) unlockTarget = note else openInternal(note)
+        if (note?.locked == true) { error = ""; unlockTarget = note } else openInternal(note)
     }
-    fun cancelUnlock() { unlockTarget = null }
-    fun unlock(note: Note, password: String?, deviceKey: String?, onSuccess: () -> Unit = {}) = task {
-        val opened = api().unlock(note.id, password, deviceKey)
-        unlockTarget = null
-        openInternal(opened)
-        onSuccess()
+    fun cancelUnlock() { if (!busy) { unlockTarget = null; error = "" } }
+    internal fun unlock(note: Note, password: String?, deviceKey: String? = null,
+                        enrollment: PendingBiometricEnrollment? = null,
+                        onFailure: (Exception) -> Unit = {}) {
+        val access = BiometricNoteAccess(context)
+        if (busy || syncing || unlockTarget?.id != note.id) {
+            enrollment?.let(access::discardEnrollment)
+            onFailure(IllegalStateException("Please wait and try again."))
+            return
+        }
+        task {
+            try {
+                val opened = api().unlock(note.id, password, enrollment?.credential ?: deviceKey)
+                val enrolled = enrollment?.let { runCatching { access.commitEnrollment(note.id, it) }.getOrDefault(false) }
+                unlockTarget = null
+                openInternal(opened)
+                if (enrolled != null) notice = if (enrolled) "Biometric unlock enabled."
+                    else "Note unlocked, but biometric enrollment could not be saved. Enable it again next time."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A rejected biometric-only credential is no longer useful on this
+                // session. Re-enable it with the password; network errors keep it.
+                if (password == null && deviceKey != null && e is ApiException && e.status == 403)
+                    runCatching { access.forget(note.id) }
+                onFailure(e)
+                throw e
+            } finally {
+                enrollment?.let(access::discardEnrollment)
+            }
+        }
     }
     fun changeLock(note: Note, locked: Boolean, password: String) = task {
         val saved = api().lock(note, locked, password)
+        // Changing the lock revokes all device credentials on the server.
+        runCatching { BiometricNoteAccess(context).forget(note.id) }
         notes = notes.map { if (it.id == saved.id) saved else it }
         widgetStore.update(saved)
         if (current?.id == saved.id) closeEditorInternal()

@@ -136,12 +136,14 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
     var canvasFullscreen by rememberSaveable(model.editorGeneration) { mutableStateOf(false) }
     val fullCanvas = canvasFullscreen && model.screen == Screen.EDIT && model.kind == "canvas"
     val activity = LocalActivity.current
-    DisposableEffect(activity, fullCanvas) {
+    val portraitCanvas = portraitCanvasWindow()
+    DisposableEffect(activity, fullCanvas, portraitCanvas) {
         val window = activity?.window
         val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it,it.decorView) }
         if(fullCanvas) {
             controller?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            if (portraitCanvas) controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            else controller?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         }
         onDispose { if(fullCanvas) controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
     }
@@ -162,6 +164,7 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
         val workspace = model.screen == Screen.NOTES || model.screen == Screen.EDIT
         val split = wide && workspace && !(focusMode && model.screen == Screen.EDIT) && !fullCanvas
         Scaffold(containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = if (fullCanvas) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
             topBar = {
                 if (!fullCanvas) TopAppBar(
                     title = {
@@ -183,7 +186,8 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
                 )
             }
         ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
+            Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+                .then(if (fullCanvas) Modifier.canvasSafeDrawing(portraitCanvas) else Modifier).imePadding()) {
                 if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 AnimatedVisibility(model.notice.isNotBlank()) {
                     Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
@@ -229,7 +233,7 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
             }
         }
     }
-    model.unlockTarget?.let { UnlockNoteDialog(model, it) }
+    model.unlockTarget?.let { note -> key(note.id) { UnlockNoteDialog(model, note) } }
     if (model.shortcutConfirmation) Confirm("Open another note?", "Your current note has unsaved changes. Discard them and open the shortcut?",
         onDismiss = { model.shortcutDecision(false) }, onConfirm = { model.shortcutDecision(true) })
     if (discard) Confirm("Discard changes?", "Changes that have not been saved will be lost.",
@@ -455,36 +459,122 @@ private fun PasswordDialog(title: String, message: String, dismiss: () -> Unit, 
 @Composable
 private fun UnlockNoteDialog(model: NotesModel, note: Note) {
     val context = LocalContext.current
-    val access = remember { BiometricNoteAccess(context) }
+    val activity = LocalActivity.current
+    val access = remember(activity, context) { BiometricNoteAccess(activity ?: context) }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    var enrolled by remember { mutableStateOf(access.hasEnrollment(note.id)) }
+    var passwordMode by remember { mutableStateOf(!enrolled || !access.supported()) }
     var password by remember { mutableStateOf("") }
     var enableBiometrics by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = { if (!model.busy) model.cancelUnlock() }, title = { Text("Unlock note") },
-        text = {
-            Column {
-                Text(note.title.ifBlank { "Untitled" })
-                if (access.has(note.id)) OutlinedButton(onClick = {
-                    access.unlock(note.id, { key -> model.unlock(note, null, key) }, { message = it })
-                }, enabled = !model.busy) { Text("Unlock with biometrics") }
-                OutlinedTextField(password, { password = it }, label = { Text("Account password") },
-                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    singleLine = true)
-                if (access.supported()) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(enableBiometrics, { enableBiometrics = it })
-                    Text("Enable biometric unlock on this device")
+    var promptActive by remember { mutableStateOf(false) }
+    var attempted by remember { mutableStateOf(false) }
+    val alive = remember { booleanArrayOf(true) }
+    val signal = remember { arrayOfNulls<android.os.CancellationSignal>(1) }
+
+    DisposableEffect(access) {
+        alive[0] = true
+        onDispose {
+            alive[0] = false
+            signal[0]?.cancel()
+            signal[0] = null
+        }
+    }
+
+    fun ready() = !model.busy && !model.syncing && !promptActive
+    fun hideKeyboard() { focusManager.clearFocus(); keyboard?.hide() }
+    fun fallback(reason: String) {
+        signal[0] = null
+        if (!alive[0]) return
+        promptActive = false
+        enrolled = access.hasEnrollment(note.id)
+        passwordMode = true
+        message = reason
+    }
+    fun startBiometrics() {
+        if (!ready()) return
+        attempted = true
+        if (!access.supported()) { fallback("Biometrics unavailable. Use your account password."); return }
+        hideKeyboard()
+        promptActive = true
+        message = ""
+        signal[0] = access.unlock(note.id, { credential ->
+            signal[0] = null
+            if (alive[0]) {
+                promptActive = false
+                model.unlock(note, null, deviceKey = credential, onFailure = { e ->
+                    if (alive[0]) fallback(e.message ?: "Biometric unlock failed. Use your password.")
+                })
+            }
+        }, ::fallback)
+    }
+    fun startPassword() {
+        if (!ready() || password.isBlank()) return
+        val entered = password
+        message = ""
+        if (enableBiometrics && !enrolled && access.supported()) {
+            hideKeyboard()
+            promptActive = true
+            signal[0] = access.prepareEnrollment(note.id, { pending ->
+                signal[0] = null
+                if (!alive[0]) access.discardEnrollment(pending)
+                else {
+                    promptActive = false
+                    password = ""
+                    model.unlock(note, entered, enrollment = pending, onFailure = { e ->
+                        if (alive[0]) fallback(e.message ?: "Could not enable biometric unlock.")
+                    })
                 }
-                if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error)
-                if (model.error.isNotBlank()) Text(model.error, color = MaterialTheme.colorScheme.error)
-            }
-        }, dismissButton = { TextButton(onClick = model::cancelUnlock, enabled = !model.busy) { Text("Cancel") } },
-        confirmButton = { TextButton(onClick = {
-            val key = if (enableBiometrics) access.newCredential() else null
-            model.unlock(note, password, key) {
-                if (key != null) access.enroll(note.id,key,{ Toast.makeText(context,"Biometric unlock enabled.",Toast.LENGTH_SHORT).show() },
-                    { Toast.makeText(context,it,Toast.LENGTH_LONG).show() })
-            }
+            }, { reason ->
+                if (alive[0]) enableBiometrics = false
+                fallback(reason)
+            })
+        } else {
             password = ""
-        }, enabled = password.isNotBlank() && !model.busy) { Text("Unlock") } })
+            model.unlock(note, entered)
+        }
+    }
+
+    // Show the system prompt automatically for an enrolled note. Password remains
+    // an explicit fallback; do not prompt again after the user cancels.
+    LaunchedEffect(model.busy, model.syncing) {
+        if (!attempted && enrolled && !passwordMode && !model.busy && !model.syncing) {
+            kotlinx.coroutines.delay(150)
+            if (!attempted && !passwordMode && ready()) startBiometrics()
+        }
+    }
+
+    AlertDialog(onDismissRequest = { if (ready()) model.cancelUnlock() }, title = { Text("Unlock note") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(note.title.ifBlank { "Untitled" })
+                if (enrolled && access.supported()) {
+                    Button(onClick = ::startBiometrics, enabled = ready(), modifier = Modifier.fillMaxWidth()) {
+                        Text(if (promptActive) "Waiting for biometrics…" else "Unlock with biometrics")
+                    }
+                    if (!passwordMode) TextButton(onClick = {
+                        attempted = true; passwordMode = true; message = ""
+                    }, enabled = ready()) { Text("Use password instead") }
+                }
+                if (passwordMode) {
+                    OutlinedTextField(password, { password = it }, label = { Text("Account password") },
+                        visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        singleLine = true, enabled = ready(), modifier = Modifier.fillMaxWidth())
+                    if (!enrolled && access.supported()) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(enableBiometrics, { enableBiometrics = it }, enabled = ready())
+                        Text("Enable biometric unlock on this device")
+                    }
+                }
+                if (promptActive && !enrolled) Text("Confirm your biometric to enable unlock.")
+                if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else if (model.error.isNotBlank()) Text(model.error, color = MaterialTheme.colorScheme.error)
+                if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        }, dismissButton = { TextButton(onClick = model::cancelUnlock, enabled = ready()) { Text("Cancel") } },
+        confirmButton = {
+            if (passwordMode) TextButton(onClick = ::startPassword, enabled = password.isNotBlank() && ready()) { Text("Unlock") }
+        })
 }
 
 @Composable
@@ -688,9 +778,6 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     FilledTonalButton(onClick = { blockPicker = true }, enabled = canFormat,
                         contentPadding = PaddingValues(horizontal = 12.dp)) { Text("+ Insert") }
-                    FilledTonalButton(onClick = { sourceMode=false;startDrawing() },
-                        enabled = !model.busy && !model.syncConflict,
-                        contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Pen") }
                     TextButton(onClick = { format("**", "**") }, enabled = canFormat) { Text("B", fontWeight = FontWeight.Bold) }
                     TextButton(onClick = { format("_", "_") }, enabled = canFormat) { Text("I", fontStyle = androidx.compose.ui.text.font.FontStyle.Italic) }
                     TextButton(onClick = { format("~~", "~~") }, enabled = canFormat) {
