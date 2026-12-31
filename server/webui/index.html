@@ -59,6 +59,7 @@
             <button data-format="table" title="Insert table">Table</button>
             <button id="note-link">Link note</button>
             <button id="photo-upload">Photo</button>
+            <button id="drawing-insert">Pen</button>
             <input id="photo-file" type="file" accept="image/*" hidden>
             <button id="preview-toggle">Markdown</button>
           </div>
@@ -94,6 +95,7 @@
       </article>
     </section>
   </main>
+  <dialog id="drawing-dialog" aria-label="Handwriting and drawing editor"></dialog>
   <dialog id="password-dialog"><form method="dialog">
     <h2 id="password-title">Confirm your password</h2>
     <label>Account password<input id="note-password" type="password" autocomplete="current-password" maxlength="256" required></label>

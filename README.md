@@ -233,3 +233,9 @@ clients. Undo history and view transforms are editor-session-only; the drawing
 and paper settings are saved with the note. Eraser removes whole strokes, not
 partial pixels. Fullscreen layout and actual stylus pressure are dependent on
 the Android device.
+
+## Handwriting in text notes (v0.7.0)
+
+Use **Pen** in the rich-text toolbar (or **Insert → Handwriting & drawing**) to open the full-screen drawing studio from a normal note. The drawing is inserted below the active paragraph or block without deleting typed text. Tap **Done** to apply it; the rich text note will then sync normally (or use Save for a locked note). Tap the inline preview or **Edit** to reopen it; **Remove** deletes just that drawing. Cancelled edits do not modify the note.
+
+The WebUI supports the same drawing blocks and full-screen drawing tools. Drawings are vector data with paper styles, pressure, colors, and strokes stored in a fenced Markdown extension (`lyd-drawing UUID`). They are included in normal backups and local-folder notes; older clients will show the fence as code. Update both Android and WebUI for inline previews and atomic same-drawing conflict detection. This supports distinct handwriting blocks rather than drawing directly over formatted text. Unapplied strokes are held in the drawing session until Done, not live-shared stroke-by-stroke.

@@ -17,6 +17,7 @@ private fun editSpan(base: String, modified: String): EditSpan {
 internal fun mergeDraft(base: String, remote: String, local: String): String? {
     if (remote == base || local == remote) return local
     if (local == base) return remote
+    if (drawingMergeConflict(base, remote, local)) return null
     val a = editSpan(base,remote); val b = editSpan(base,local)
     if (a.start == a.end && a.start == b.start && b.start == b.end)
         return base.substring(0,a.start)+a.inserted+b.inserted+base.substring(a.start)

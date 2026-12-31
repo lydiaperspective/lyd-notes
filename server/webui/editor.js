@@ -11,7 +11,12 @@ function parse(source){
  const lines=source.split("\n"),blocks=[];
  for(let i=0;i<lines.length;i++){
   const start=i,raw=lines[i],f=raw.match(/^ {0,3}(\x60{3,}|~{3,})([^\r]*)\r?$/);
-  if(f&&!(f[1][0]===tick&&f[2].includes(tick))){const close=new RegExp("^ {0,3}"+f[1][0]+"{"+f[1].length+",}[ \t]*\\r?$"),code=[];while(i+1<lines.length&&!close.test(lines[i+1]))code.push(lines[++i]);if(i+1<lines.length)i++;blocks.push({kind:"code",raw:lines.slice(start,i+1).join("\n"),code:code.join("\n"),language:f[2].trim(),fence:f[1]});continue;}
+  if(f&&!(f[1][0]===tick&&f[2].includes(tick))){
+   const close=new RegExp("^ {0,3}"+f[1][0]+"{"+f[1].length+",}[ \t]*\\r?$"),code=[];
+   while(i+1<lines.length&&!close.test(lines[i+1]))code.push(lines[++i]);const complete=i+1<lines.length;if(complete)i++;
+   const info=f[2].trim(),id=info.match(/^lyd-drawing ([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/)?.[1];
+   blocks.push({kind:complete&&id?"drawing":"code",raw:lines.slice(start,i+1).join("\n"),code:complete&&id?code.join("\n").replace(/\r$/,""):code.join("\n"),language:info,fence:f[1],id});continue;
+  }
   const photo=raw.trim().match(/^!\[([^\]]*)\]\((\/api\/photos\/[a-f0-9-]{36})\)$/i);
   if(photo){blocks.push({kind:"photo",raw,alt:photo[1],src:photo[2]});continue;}
   const head=cells(raw),sep=i+1<lines.length?cells(lines[i+1]):null;
@@ -19,6 +24,28 @@ function parse(source){
   blocks.push(line(raw));
  }return blocks;
 }
+function drawingSource(id,data){return fence3+"lyd-drawing "+id+"\n"+data+"\n"+fence3;}
+function ranged(source){let offset=0;return parse(source).map(b=>{const start=offset;offset+=b.raw.length+1;return {...b,start,end:offset-1};});}
+function drawingValues(source){
+ const result=new Map();if(!source.includes("lyd-drawing "))return result;
+ for(const b of parse(source))if(b.kind==="drawing")result.set(b.id,[...(result.get(b.id)||[]),b.code]);return result;
+}
+window.LydDrawingBlocks={
+ summarize(source){return source.includes("lyd-drawing ")?parse(source).map(b=>b.kind==="drawing"?"[Drawing]":b.raw).join("\n"):source;},
+ id(){const a=crypto.getRandomValues(new Uint8Array(16));a[6]=(a[6]&15)|64;a[8]=(a[8]&63)|128;const h=Array.from(a,x=>x.toString(16).padStart(2,"0")).join("");return h.slice(0,8)+"-"+h.slice(8,12)+"-"+h.slice(12,16)+"-"+h.slice(16,20)+"-"+h.slice(20);},
+ insert(source,offset,id,data){
+  if(drawingValues(source).has(id))return null;
+  const b=ranged(source).find(b=>offset>=b.start&&offset<=b.end),p=b?b.end:source.length;
+  const prefix=p>0&&source[p-1]!=="\n"?"\n\n":"",suffix=source[p]==="\n"?"\n":"\n\n";
+  const result=source.slice(0,p)+prefix+drawingSource(id,data)+suffix+source.slice(p);
+  return result.length<=250000&&drawingValues(result).has(id)?result:null;
+ },
+ replace(source,id,expected,data){
+  const blocks=ranged(source).filter(b=>b.kind==="drawing"&&b.id===id);if(blocks.length!==1||blocks[0].code!==expected)return null;const b=blocks[0],result=source.slice(0,b.start)+(data===null?"":drawingSource(id,data))+source.slice(b.end);
+  return result.length<=250000?result:null;
+ },
+ conflict(base,remote,local){const b=drawingValues(base),r=drawingValues(remote),l=drawingValues(local),same=(a,z)=>JSON.stringify(a)===JSON.stringify(z);for(const [id,v] of b)if(!same(v,r.get(id))&&!same(v,l.get(id))&&!same(r.get(id),l.get(id)))return true;return false;}
+};
 const inlinePattern=/(!\[[^\]\n]*\]\(\/api\/photos\/[a-f0-9-]{36}\)|\x60+[^\x60\n]+\x60+|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\*[^*\n]+\*|_[^_\n]+_|\[[^\]\n]+\]\([^\)\n]+\))/g;
 function renderInline(parent,content,onLink){
  let start=0;
@@ -54,7 +81,7 @@ function focusAt(host,offset){host.focus();const walk=document.createTreeWalker(
 function split(host){const range=rangeIn(host);if(!range)return null;const l=range.cloneRange(),r=range.cloneRange();l.selectNodeContents(host);l.setEnd(range.startContainer,range.startOffset);r.selectNodeContents(host);r.setStart(range.endContainer,range.endOffset);return [serialize(l.cloneContents()),serialize(r.cloneContents())];}
 function nextPrefix(prefix){if(/\[[ xX]\] $/.test(prefix))return prefix.replace(/\[[ xX]\] $/,"[ ] ");const m=prefix.match(/^(\s*)(\d+)([.)] )$/);if(m)return m[1]+(Number(m[2])+1)+m[3];return /^\s*[-+*] $|^\s*> $/.test(prefix)?prefix:"";}
 class RichEditor{
- constructor(root,onChange,onLink,onError){Object.assign(this,{root,onChange,onLink,onError,blocks:[],active:null,enabled:true,value:""});for(const type of ["focusin","pointerdown"])root.addEventListener(type,e=>{const block=e.target.closest("[data-block]");if(block)this.active=block;});}
+ constructor(root,onChange,onLink,onError,onDrawing){Object.assign(this,{root,onChange,onLink,onError,onDrawing,blocks:[],active:null,enabled:true,value:""});for(const type of ["focusin","pointerdown"])root.addEventListener(type,e=>{const block=e.target.closest("[data-block]");if(block)this.active=block;});}
  source(){return this.blocks.map(b=>b.raw).join("\n");}
  commit(){const value=this.source();if(value.length>250000){this.onError("Note is too long. The last edit was not applied.");this.set(this.value,true);return false;}this.value=value;this.onChange(value);return true;}
  set(value,force=false){if(!force&&value===this.value)return;const old=this.active?Array.from(this.root.children).indexOf(this.active):-1,h=this.active?.querySelector(".line-text"),offset=h&&document.activeElement===h?caret(h):null;const active=document.activeElement,fields=this.active?.querySelectorAll("input,textarea"),fi=fields?Array.from(fields).indexOf(active):-1,pos=fi>=0?active.selectionStart:null;this.value=value;this.blocks=parse(value);this.render();if(offset!==null&&old>=0){const t=this.root.children[Math.min(old,this.blocks.length-1)]?.querySelector(".line-text");if(t)focusAt(t,offset);}else if(fi>=0&&old>=0){const t=this.root.children[old]?.querySelectorAll("input,textarea")[fi];if(t){t.focus();try{t.setSelectionRange(pos,pos);}catch(_){}}}}
@@ -63,9 +90,11 @@ class RichEditor{
  setEnabled(enabled){this.enabled=enabled;this.root.setAttribute("aria-disabled",String(!enabled));this.root.querySelectorAll(".line-text").forEach(n=>{if(n.contentEditable!==String(enabled))n.contentEditable=String(enabled);});this.root.querySelectorAll("button,input,textarea").forEach(n=>n.disabled=!enabled);}
  index(b){return this.blocks.indexOf(b);}
  activeBlock(){return this.blocks[this.active?Array.from(this.root.children).indexOf(this.active):-1]||this.blocks.at(-1);}
+ drawingOffset(){const i=this.index(this.activeBlock());return i<0?this.value.length:this.blocks.slice(0,i).reduce((n,b)=>n+b.raw.length+1,0)+this.blocks[i].raw.length;}
+
  replace(b,replacements,fi=0,start=false){const i=this.index(b);if(i<0)return;this.blocks.splice(i,1,...replacements);this.root.children[i].replaceWith(...replacements.map(x=>this.view(x)));if(!this.blocks.length){this.blocks=[line("")];this.root.append(this.view(this.blocks[0]));}this.commit();this.setEnabled(this.enabled);this.active=this.root.children[Math.min(i+fi,this.blocks.length-1)];const h=this.active?.querySelector(".line-text");if(h)focus(h,start);else this.active?.querySelector("textarea,input")?.focus();}
  appendAfter(b,replacements){const i=b?this.index(b)+1:this.blocks.length,next=this.root.children[i];this.blocks.splice(i,0,...replacements);const nodes=replacements.map(x=>this.view(x));nodes.forEach(n=>this.root.insertBefore(n,next||null));this.commit();this.setEnabled(this.enabled);this.active=nodes.at(-1);const h=this.active?.querySelector(".line-text");if(h)focus(h);else this.active?.querySelector("textarea,input")?.focus();}
- view(b){const w=b.kind==="line"?this.lineView(b):b.kind==="photo"?this.photoView(b):b.kind==="code"?this.codeView(b):this.tableView(b);w.dataset.block=b.kind;return w;}
+ view(b){const w=b.kind==="line"?this.lineView(b):b.kind==="photo"?this.photoView(b):b.kind==="code"?this.codeView(b):b.kind==="drawing"?this.drawingView(b):this.tableView(b);w.dataset.block=b.kind;return w;}
  lineView(b){
   const row=el("div","rich-line"),host=el("div","line-text"),p=b.prefix,h=p.match(/^ {0,3}(#{1,6}) /);
   if(h)row.classList.add("heading","h"+h[1].length);
@@ -85,6 +114,14 @@ class RichEditor{
   return row;
  }
  photoView(b){const wrap=el("figure","photo-card"),image=el("img","note-photo");image.src=b.src;image.alt=b.alt||"Photo";wrap.append(image);const remove=()=>{if(this.enabled&&confirm("Remove this photo from the note?"))this.replace(b,[line("")]);};wrap.append(button("Remove",remove,"Remove photo"));let timer;const cancel=()=>clearTimeout(timer);image.oncontextmenu=e=>{e.preventDefault();cancel();remove();};image.onpointerdown=()=>{timer=setTimeout(remove,650);};image.onpointerup=image.onpointercancel=image.onpointerleave=cancel;return wrap;}
+ drawingView(b){
+  const card=el("section","drawing-card"),bar=el("div","drawing-card-bar"),preview=el("canvas","drawing-preview");
+  bar.append(el("strong",null,"Handwriting & drawing"));
+  const valid=LydCanvas.preview(preview,b.code);
+  if(valid){preview.setAttribute("aria-label","Drawing preview");preview.onclick=()=>{if(this.enabled)this.onDrawing(b);};bar.append(button("Edit",()=>this.onDrawing(b),"Edit drawing"));}
+  bar.append(button("Remove",()=>{if(this.enabled&&confirm("Remove this drawing?")){const result=LydDrawingBlocks.replace(this.source(),b.id,b.code,null);if(result===null){this.onError("This drawing changed or has a duplicate ID. Use Markdown mode to resolve it.");return;}this.set(result,true);this.commit();}},"Remove drawing"));
+  card.append(bar,valid?preview:el("p","muted","This drawing cannot be read. Its data is preserved."));return card;
+ }
  codeView(b){const card=el("section","code-card"),bar=el("div","code-card-toolbar"),label=el("label",null,"Language"),lang=el("input"),input=el("textarea","code-input");lang.value=b.language;lang.placeholder="Plain text";lang.maxLength=40;label.append(lang);input.value=b.code;input.rows=Math.min(25,Math.max(3,b.code.split("\n").length));input.spellcheck=false;input.setAttribute("aria-label","Code block");const update=()=>{b.code=input.value;b.language=lang.value.replace(/[\x60\r\n]/g,"");let size=3;for(const m of b.code.matchAll(new RegExp(b.fence[0]+"+","g")))size=Math.max(size,m[0].length+1);b.fence=b.fence[0].repeat(Math.max(size,b.fence.length));b.raw=b.fence+b.language+"\n"+b.code+"\n"+b.fence;this.commit();};input.oninput=lang.oninput=update;let indent=2;const spaces=el("select");spaces.setAttribute("aria-label","Indentation spaces");for(const n of [2,4,8])spaces.add(new Option(n+" spaces",String(n)));spaces.onchange=()=>{indent=Number(spaces.value);input.style.tabSize=String(indent);};input.onkeydown=e=>{if(e.key==="Tab"){e.preventDefault();input.setRangeText(" ".repeat(indent),input.selectionStart,input.selectionEnd,"end");update();}else if(e.key==="Enter"&&!e.isComposing){e.preventDefault();const before=input.value.slice(0,input.selectionStart),current=before.slice(before.lastIndexOf("\n")+1),padding=current.match(/^\s*/)[0];input.setRangeText("\n"+padding,input.selectionStart,input.selectionEnd,"end");update();}};const copy=button("Copy code",async()=>{try{await navigator.clipboard.writeText(input.value);copy.textContent="Copied";setTimeout(()=>copy.textContent="Copy code",1400);}catch(_){input.focus();input.select();document.execCommand("copy");}});bar.append(label,spaces,copy,button("Exit block",()=>this.appendAfter(b,[line("")])));card.append(input,bar);return card;}
  tableView(b){
   const wrap=el("section","table-card"),bar=el("div","table-toolbar"),scroll=el("div","table-scroll"),table=el("table"),cols=el("colgroup");

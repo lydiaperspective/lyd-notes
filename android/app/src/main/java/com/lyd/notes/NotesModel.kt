@@ -75,6 +75,43 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
     var title by mutableStateOf("")
     private val markdownInput = InlineMarkdownInput()
     var body by mutableStateOf(TextFieldValue(""))
+    internal var drawingSession by mutableStateOf<DrawingSession?>(null)
+        private set
+    internal fun beginDrawing(data: String, block: DocumentBlock.Drawing? = null): Boolean {
+        if (busy || screen != Screen.EDIT || kind != "text" || syncConflict || drawingSession != null) return false
+        if (readCanvas(data) == null) return false
+        val original = block?.let { target ->
+            drawingBlocks(body.text).singleOrNull { it.id == target.id && it == target }?.data(body.text) ?: return false
+        }
+        drawingSession = DrawingSession(block?.id ?: java.util.UUID.randomUUID().toString(), body, original, data)
+        return true
+    }
+    internal fun updateDrawing(data: String) {
+        drawingSession = drawingSession?.copy(draft=data)
+    }
+    internal fun finishDrawing(asCopy: Boolean = false): Boolean {
+        val session = drawingSession ?: return false
+        if (busy || screen != Screen.EDIT || kind != "text") return false
+        val next = if (session.original != null && !asCopy) {
+            replaceDrawing(body, session.id, session.original, session.draft)
+        } else {
+            val selection = remapSelection(session.base.text, body.text, session.base.selection)
+            insertDrawing(body.copy(selection=selection), session.draft,
+                if (asCopy) java.util.UUID.randomUUID().toString() else session.id)
+        } ?: return false
+        markdownInput.reset()
+        body = next
+        drawingSession = null
+        return true
+    }
+    internal fun cancelDrawing() { drawingSession = null }
+    internal fun deleteDrawing(block: DocumentBlock.Drawing, expected: String): Boolean {
+        if (busy || screen != Screen.EDIT) return false
+        val next = removeDrawing(body, block.id, expected) ?: return false
+        markdownInput.reset()
+        body = next
+        return true
+    }
     var editorGeneration by mutableIntStateOf(0)
         private set
     var preview by mutableStateOf(false)
@@ -96,7 +133,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
                 delay(700)
                 if (foreground && screen == Screen.EDIT) persistDraft()
                 if (foreground && screen == Screen.EDIT && status?.liveSync == true && !busy && !syncing &&
-                    !syncConflict && kind == "text" && current?.locked != true && (isLocal || token != null)) syncText()
+                    !syncConflict && kind == "text" && drawingSession == null && current?.locked != true && (isLocal || token != null)) syncText()
                 if (foreground && isLocal && screen==Screen.NOTES && !busy && !syncing &&
                     android.os.SystemClock.elapsedRealtime()-lastFolderRefresh>2500L) {
                     lastFolderRefresh=android.os.SystemClock.elapsedRealtime()
@@ -470,6 +507,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         notice = if (locked) "Note locked." else "Note lock removed."
     }
     private fun openInternal(note: Note?) {
+        drawingSession = null
         editorGeneration++
         markdownInput.reset()
         clearDraft()
@@ -490,6 +528,7 @@ class NotesModel(application: Application) : AndroidViewModel(application) {
         }
     }
     private fun closeEditorInternal() {
+        drawingSession = null
         clearDraft()
         closeGrant()
         current = null; title = ""; body = TextFieldValue(""); error = ""; syncConflict = false; syncMessage = ""; screen = Screen.NOTES

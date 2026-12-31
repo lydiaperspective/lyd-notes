@@ -383,7 +383,7 @@ private fun NotesList(model: NotesModel, onOpen: (Note?) -> Unit, onCanvas: () -
                                     val excerpt = when {
                                         note.locked -> "Locked note"
                                         note.kind == "canvas" -> "Canvas drawing"
-                                        else -> note.body.lineSequence().filter { it.isNotBlank() }.take(2).joinToString(" ").take(160)
+                                        else -> drawingSummary(note.body).lineSequence().filter { it.isNotBlank() }.take(2).joinToString(" ").take(160)
                                     }
                                     if (excerpt.isNotBlank()) Text(excerpt, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -521,6 +521,22 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
             catch (_: Exception) { failedPhotos[id]=true }
         }
     }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val darkPaper = androidx.compose.foundation.isSystemInDarkTheme()
+    fun startDrawing(block: DocumentBlock.Drawing? = null) {
+        val data = if(block==null) writeCanvas(CanvasDocument(paper=CanvasPaper.fresh(darkPaper)))
+            else drawingBlocks(model.body.text).singleOrNull { it.id==block.id && it==block }?.data(model.body.text) ?: return
+        if(model.beginDrawing(data,block)) {
+            focusManager.clearFocus()
+            keyboard?.hide()
+        }
+    }
+    val drawingContent: @Composable (DocumentBlock.Drawing) -> Unit = { block ->
+        val data=block.data(model.body.text)
+        DrawingCard(data,!model.busy && !model.preview && !model.syncConflict,
+            onEdit={startDrawing(block)},onRemove={model.deleteDrawing(block,data)})
+    }
     val photoContent: @Composable (DocumentBlock.Photo) -> Unit = { photo ->
         PhotoAttachment(photo,bitmaps[photo.id],failedPhotos[photo.id]==true,!model.busy,
             onRetry={retryPhoto++},onRemove={removePhoto=photo})
@@ -537,12 +553,13 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                 is DocumentBlock.Code -> model.body.selection.start in it.contentStart..it.contentEnd
                 is DocumentBlock.Table -> model.body.selection.start in it.start+1 until it.end
                 is DocumentBlock.Photo -> model.body.selection.start in it.start+1 until it.end
+                is DocumentBlock.Drawing -> model.body.selection.start in it.start+1 until it.end
                 is DocumentBlock.Prose -> false
             }
         }
     }
     val canFormat = !model.busy && !model.preview && !blockSelected
-    val wordCount = remember(model.body.text) { Regex("\\S+").findAll(model.body.text).count() }
+    val wordCount = remember(model.body.text) { Regex("\\S+").findAll(drawingSummary(model.body.text)).count() }
     fun focusBody() { focusToken++ }
     fun format(before: String, after: String = "") { model.format(before, after); focusBody() }
     fun paragraph(marker: String) {
@@ -617,6 +634,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                 val color = MaterialTheme.colorScheme.onSurface.toArgb()
                 for (block in document) {
                     if(block is DocumentBlock.Photo) { photoContent(block);continue }
+                    if(block is DocumentBlock.Drawing) { drawingContent(block);continue }
                     if(block is DocumentBlock.Table) { TablePreview(PreviewPart.Table(block.data.cells,block.data.widths));continue }
                     if (block is DocumentBlock.Code) {
                         CodePreview(model.body.text.substring(block.contentStart, block.contentEnd), block.language)
@@ -657,7 +675,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                     }
                 }
             } else {
-                NoteDocument(model,focusToken,::focusBody,sourceMode,photoContent) { destination ->
+                NoteDocument(model,focusToken,::focusBody,sourceMode,photoContent,drawingContent) { destination ->
                     model.linkedNote(destination)?.let(::follow)
                 }
             }
@@ -670,6 +688,9 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     FilledTonalButton(onClick = { blockPicker = true }, enabled = canFormat,
                         contentPadding = PaddingValues(horizontal = 12.dp)) { Text("+ Insert") }
+                    FilledTonalButton(onClick = { sourceMode=false;startDrawing() },
+                        enabled = !model.busy && !model.syncConflict,
+                        contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Pen") }
                     TextButton(onClick = { format("**", "**") }, enabled = canFormat) { Text("B", fontWeight = FontWeight.Bold) }
                     TextButton(onClick = { format("_", "_") }, enabled = canFormat) { Text("I", fontStyle = androidx.compose.ui.text.font.FontStyle.Italic) }
                     TextButton(onClick = { format("~~", "~~") }, enabled = canFormat) {
@@ -703,6 +724,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
             }
         }
     }
+    if(model.drawingSession!=null) InlineDrawingDialog(model)
     if (blockPicker) ModalBottomSheet(onDismissRequest = { blockPicker = false }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 10.dp)) {
             Text("Insert into note", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 8.dp))
@@ -716,6 +738,7 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                 "Divider" to { insert("\n\n---\n\n") },
                 "Inline code" to { blockPicker = false; format("`", "`") },
                 "Photo" to { blockPicker = false; photoPicker.launch("image/*") },
+                "Handwriting & drawing" to { blockPicker = false;sourceMode=false;startDrawing() },
                 "Table" to { blockPicker = false; tableEditor = true },
                 "Link to note" to { blockPicker = false; linkPicker = true },
                 "Web link" to { blockPicker = false; format("[", "](https://)") }

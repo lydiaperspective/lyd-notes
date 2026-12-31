@@ -9,6 +9,8 @@ internal sealed interface DocumentBlock {
     val end: Int
     data class Prose(override val start: Int, override val end: Int) : DocumentBlock
     data class Photo(override val start: Int, override val end: Int, val id: String, val alt: String) : DocumentBlock
+    data class Drawing(override val start: Int, override val end: Int,
+        val id: String, val contentStart: Int, val contentEnd: Int) : DocumentBlock
     data class Table(val data: TableData) : DocumentBlock {
         override val start get() = data.start
         override val end get() = data.end
@@ -48,8 +50,9 @@ internal fun documentBlocks(text: String): List<DocumentBlock> {
                     val contentEnd = if (closeStart == contentStart) contentStart else
                         (closeStart - 1 - if (text.getOrNull(closeStart - 2) == '\r') 1 else 0)
                     blocks += DocumentBlock.Prose(proseStart, offset)
-                    blocks += DocumentBlock.Code(offset, closeEnd, contentStart, contentEnd, lineEnd,
-                        closeStart, marker, info)
+                    val drawingId = drawingFenceId(info)
+                    blocks += if (drawingId != null) DocumentBlock.Drawing(offset, closeEnd, drawingId, contentStart, contentEnd)
+                        else DocumentBlock.Code(offset, closeEnd, contentStart, contentEnd, lineEnd, closeStart, marker, info)
                     proseStart = closeEnd
                     offset = closeEnd + 1
                     found = true
