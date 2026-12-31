@@ -205,7 +205,7 @@ are not uploaded to the server automatically.
   `server/browser_test.py` exercises Android-to-browser list updates,
   editing/sync, Markdown shortcuts, links and canvas saving against a test API.
 
-## Canvas studio (v0.6.0)
+## Canvas studio (v0.6.1)
 
 Open a canvas note and choose **Full screen** to hide the notes list,
 app bar and system bars. Swipe from an edge to reveal Android system bars,

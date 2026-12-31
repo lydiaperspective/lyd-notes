@@ -27,6 +27,7 @@ import org.commonmark.ext.gfm.tables.TablesExtension
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -134,7 +135,7 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
     var focusMode by rememberSaveable { mutableStateOf(false) }
     var canvasFullscreen by rememberSaveable(model.editorGeneration) { mutableStateOf(false) }
     val fullCanvas = canvasFullscreen && model.screen == Screen.EDIT && model.kind == "canvas"
-    val activity = LocalContext.current as? android.app.Activity
+    val activity = LocalActivity.current
     DisposableEffect(activity, fullCanvas) {
         val window = activity?.window
         val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it,it.decorView) }
