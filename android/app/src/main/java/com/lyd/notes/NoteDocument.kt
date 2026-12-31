@@ -156,6 +156,7 @@ internal fun CodePreview(code: String, language: String) {
 @Composable
 internal fun NoteDocument(model: NotesModel, focusToken: Int, requestFocus: () -> Unit, sourceMode: Boolean,
                           photoContent: @Composable (DocumentBlock.Photo) -> Unit,
+                          drawingContent: @Composable (DocumentBlock.Drawing) -> Unit,
                           onFollow: (String) -> Unit) {
     val body = model.body
     val blocks = remember(body.text, sourceMode) {
@@ -213,9 +214,9 @@ internal fun NoteDocument(model: NotesModel, focusToken: Int, requestFocus: () -
                     val adjusted = if (sourceMode || value.text == field.text) value else {
                         val before = blocks.getOrNull(index-1)
                         val after = blocks.getOrNull(index+1)
-                        val needsLeading = before is DocumentBlock.Code || before is DocumentBlock.Table ||
+                        val needsLeading = before is DocumentBlock.Code || before is DocumentBlock.Table || before is DocumentBlock.Drawing ||
                             (before is DocumentBlock.Photo && (field.text.isEmpty() || field.text.startsWith("\n")))
-                        val needsTrailing = after is DocumentBlock.Code || after is DocumentBlock.Table ||
+                        val needsTrailing = after is DocumentBlock.Code || after is DocumentBlock.Table || after is DocumentBlock.Drawing ||
                             (after is DocumentBlock.Photo && (field.text.isEmpty() || field.text.endsWith("\n")))
                         val leading = if (needsLeading && !value.text.startsWith("\n")) "\n" else ""
                         val trailing = if (needsTrailing && !(leading + value.text).endsWith("\n")) "\n" else ""
@@ -246,6 +247,7 @@ internal fun NoteDocument(model: NotesModel, focusToken: Int, requestFocus: () -
                     })
             }
             is DocumentBlock.Photo -> photoContent(block)
+            is DocumentBlock.Drawing -> drawingContent(block)
             is DocumentBlock.Table -> {
                 val table = block.data
                 fun apply(next: TextFieldValue) {

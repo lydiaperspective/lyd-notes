@@ -40,6 +40,23 @@ with tempfile.TemporaryDirectory() as d:
    page.locator('#undo-stroke').click();page.locator('#redo-stroke').click();page.locator('#canvas-save').click();expect(page.locator('#canvas-state')).to_have_text('Synced',timeout=15000)
    drawing=next(n for n in api('/notes',token=token)['notes'] if n['title']=='Drawing');doc=json.loads(drawing['body']);assert doc['strokes'] and doc['strokes'][0]['width']==18 and doc['paper']['pattern']=='dots',doc
    page.locator('#canvas-fullscreen').click();expect(page.locator('body')).not_to_have_class('canvas-focus');print('PASS canvas full screen, tools, style, undo/redo and save',flush=True)
+   page.locator('#new-note').click();page.locator('#title').fill('Mixed handwriting');page.locator('.line-text').first.click();page.keyboard.type('Typed paragraph')
+   page.locator('#drawing-insert').click();expect(page.locator('#drawing-dialog')).to_be_visible()
+   page.locator('#canvas-tool').select_option('pen');page.locator('#canvas-color').fill('#4776e6')
+   box=page.locator('#drawing').bounding_box();page.mouse.move(box['x']+50,box['y']+50);page.mouse.down();page.mouse.move(box['x']+160,box['y']+90,steps=8);page.mouse.up()
+   page.locator('#canvas-save').click();expect(page.locator('#drawing-dialog')).to_be_hidden();expect(page.locator('.drawing-preview')).to_be_visible();expect(page.locator('.line-text').first).to_have_text('Typed paragraph')
+   expect(page.locator('#save-state')).to_have_text('Live · synced',timeout=15000)
+   mixed=next(n for n in api('/notes',token=token)['notes'] if n['title']=='Mixed handwriting')
+   assert mixed['kind']=='text' and 'Typed paragraph' in mixed['body'] and 'lyd-drawing ' in mixed['body'],mixed
+   payload=json.loads(mixed['body'].split('lyd-drawing ',1)[1].split('\n',1)[1].split('\n')[0]);assert len(payload['strokes'])==1,payload
+   page.locator('.drawing-card-bar').get_by_role('button',name='Edit').click();expect(page.locator('#drawing-dialog')).to_be_visible()
+   page.locator('#canvas-tool').select_option('rectangle');box=page.locator('#drawing').bounding_box();page.mouse.move(box['x']+55,box['y']+125);page.mouse.down();page.mouse.move(box['x']+155,box['y']+235,steps=5);page.mouse.up()
+   page.locator('#canvas-save').click();expect(page.locator('#drawing-dialog')).to_be_hidden();expect(page.locator('#save-state')).to_have_text('Live · synced',timeout=15000)
+   mixed=api('/notes/'+mixed['id'],token=token);payload=json.loads(mixed['body'].split('lyd-drawing ',1)[1].split('\n',1)[1].split('\n')[0]);assert len(payload['strokes'])==2,payload
+   page.reload();expect(page.get_by_text('Mixed handwriting',exact=True)).to_be_visible(timeout=12000);page.get_by_text('Mixed handwriting',exact=True).click();expect(page.locator('.drawing-preview')).to_be_visible()
+   page.once('dialog',lambda dialog:dialog.accept());page.locator('.drawing-card-bar').get_by_role('button',name='Remove').click();expect(page.locator('.drawing-preview')).to_have_count(0);expect(page.locator('#save-state')).to_have_text('Live · synced',timeout=15000)
+   mixed=api('/notes/'+mixed['id'],token=token);assert 'lyd-drawing ' not in mixed['body'] and 'Typed paragraph' in mixed['body'],mixed
+   print('PASS embedded drawing insert, reopen, edit, sync, reload and remove',flush=True)
    page.locator('#new-note').click();page.locator('#title').fill('Remote updates');page.locator('.line-text').first.click();page.keyboard.type('Original');expect(page.locator('#save-state')).to_have_text('Live · synced',timeout=15000);remote=next(n for n in api('/notes',token=token)['notes'] if n['title']=='Remote updates')
    api('/notes/'+remote['id'],'PUT',{'version':remote['version'],'title':remote['title'],'body':'Updated from Android'},token)
    expect(page.locator('.line-text').first).to_have_text('Updated from Android',timeout=12000);print('PASS open note remote sync',flush=True)

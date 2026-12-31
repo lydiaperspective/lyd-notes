@@ -52,7 +52,7 @@ internal data class WidgetSnapshot(
             if (note.locked) return WidgetSnapshot(note.id, note.title, "Locked note · Open in LYD Notes", version = note.version)
             if (note.kind == "canvas") return WidgetSnapshot(note.id, note.title, "Canvas drawing · Open in LYD Notes", version = note.version)
             val parsed = Checklist.parse(note.body)
-            return WidgetSnapshot(note.id, note.title, note.body.take(1800), false, note.version,
+            return WidgetSnapshot(note.id, note.title, drawingSummary(note.body).take(1800), false, note.version,
                 parsed.structure, parsed.tasks.take(MAX_TASKS).map { it.copy(label = it.label.take(MAX_LABEL)) }, parsed.tasks.size)
         }
         fun parse(value: JSONObject): WidgetSnapshot {

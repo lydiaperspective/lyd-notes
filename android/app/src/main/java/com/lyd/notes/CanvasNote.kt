@@ -51,13 +51,26 @@ private val inkColors = listOf(0xFF202124,0xFFF3F4EE,0xFF4776E6,0xFF40BDA4,0xFFD
 
 @Composable
 internal fun CanvasNoteEditor(model: NotesModel, fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit, onDelete: () -> Unit) {
+    val status=when { model.busy -> "Saving…"; model.dirty -> "Unsaved"; model.current==null -> "Draft"; else -> "Saved" }
+    CanvasStudio(model.body.text, { model.body.text }, { model.body=TextFieldValue(it) }, model.busy,
+        status, fullscreen, onFullscreenChange, { model.save() }, title=model.title,
+        onTitleChange={ model.title=it }, onDelete=onDelete.takeIf { model.current!=null })
+}
+
+@Composable
+internal fun CanvasStudio(body: String, readBody: () -> String, onBodyChange: (String) -> Unit,
+    busy: Boolean, status: String, fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit,
+    onSave: () -> Unit, title: String? = null, onTitleChange: (String) -> Unit = {},
+    onDelete: (() -> Unit)? = null, embedded: Boolean = false) {
     val darkTheme=isSystemInDarkTheme()
     val defaultPaper=remember { CanvasPaper.fresh(darkTheme) }
-    val parsed=remember(model.body.text) { readCanvas(model.body.text,defaultPaper) }
+    val parsed=remember(body) { readCanvas(body,defaultPaper) }
     val document=parsed ?: CanvasDocument(paper=defaultPaper)
-    val editable=parsed!=null && !model.busy
+    val editable=parsed!=null && !busy
     val latestDoc by rememberUpdatedState(document)
     val latestEditable by rememberUpdatedState(editable)
+    val latestReadBody by rememberUpdatedState(readBody)
+    val latestChange by rememberUpdatedState(onBodyChange)
     var tool by rememberSaveable { mutableStateOf("pen") }
     var color by rememberSaveable { mutableStateOf(if(Color(document.paper.color).luminance()<.3f) 0xFFF3F4EE.toInt() else 0xFF202124.toInt()) }
     var penWidth by rememberSaveable { mutableStateOf(3f) }
@@ -89,21 +102,21 @@ internal fun CanvasNoteEditor(model: NotesModel, fullscreen: Boolean, onFullscre
     val gestureDensity by rememberUpdatedState(density)
     fun apply(value: CanvasDocument, record: Boolean=true): Boolean {
         if(!latestEditable) return false
-        val before=readCanvas(model.body.text,defaultPaper) ?: return false
-        if(before==value&&model.body.text.isNotBlank()) return true
+        val before=readCanvas(latestReadBody(),defaultPaper) ?: return false
+        if(before==value&&latestReadBody().isNotBlank()) return true
         val data=writeCanvas(value)
         if(data.length>250_000 || value.strokes.size>5000) { error="Canvas is full. Undo or erase a stroke before adding more.";return false }
         if(record) { undo=(undo+before).takeLast(32);redo=emptyList() }
-        model.body=TextFieldValue(data);error="";return true
+        latestChange(data);error="";return true
     }
     fun undoStroke() {
         val target=undo.lastOrNull() ?: return
-        val before=readCanvas(model.body.text,defaultPaper) ?: return
+        val before=readCanvas(latestReadBody(),defaultPaper) ?: return
         if(apply(target,false)) { undo=undo.dropLast(1);redo=(redo+before).takeLast(32) }
     }
     fun redoStroke() {
         val target=redo.lastOrNull() ?: return
-        val before=readCanvas(model.body.text,defaultPaper) ?: return
+        val before=readCanvas(latestReadBody(),defaultPaper) ?: return
         if(apply(target,false)) { redo=redo.dropLast(1);undo=(undo+before).takeLast(32) }
     }
     fun resetView() { pan=Offset.Zero;zoom=1f;rotation=0f }
@@ -118,14 +131,20 @@ internal fun CanvasNoteEditor(model: NotesModel, fullscreen: Boolean, onFullscre
         rotation=0f
         pan=Offset(viewport.width/2f,viewport.height/2f)-Offset((minX+maxX)/2,(minY+maxY)/2)*zoom
     }
+    var didFit by remember { mutableStateOf(false) }
+    LaunchedEffect(viewport) {
+        if(embedded && !didFit && viewport.width>0 && viewport.height>0) {
+            didFit=true
+            if(document.strokes.isNotEmpty()) fitView()
+        }
+    }
     val toolItems=listOf("pen" to "Pen","marker" to "Marker","line" to "Line","rectangle" to "Box","ellipse" to "Oval","eraser" to "Erase","pan" to "Pan")
-    val status=when { model.busy -> "Saving…"; model.dirty -> "Unsaved"; model.current==null -> "Draft"; else -> "Saved" }
     Column(Modifier.fillMaxSize().then(if(fullscreen) Modifier else Modifier.padding(8.dp))) {
-        if(!fullscreen) {
+        if(!fullscreen && title != null) {
             Row(Modifier.fillMaxWidth().padding(bottom=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(model.title,{ if(it.length<=250) model.title=it },label={ Text("Canvas title") },singleLine=true,
-                    modifier=Modifier.weight(1f),enabled=!model.busy)
-                FilledTonalButton(onClick={onFullscreenChange(true)},enabled=!model.busy) { Text("Full screen") }
+                OutlinedTextField(title,{ if(it.length<=250) onTitleChange(it) },label={ Text("Canvas title") },singleLine=true,
+                    modifier=Modifier.weight(1f),enabled=!busy)
+                FilledTonalButton(onClick={onFullscreenChange(true)},enabled=!busy) { Text("Full screen") }
             }
         }
         if(parsed==null) Text("This drawing could not be read. Editing is disabled to preserve its data.",color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
@@ -157,9 +176,9 @@ internal fun CanvasNoteEditor(model: NotesModel, fullscreen: Boolean, onFullscre
                             RailButton("undo","",false,undo.isNotEmpty()&&editable,"Undo",Modifier.width(30.dp)) { undoStroke() }
                             RailButton("redo","",false,redo.isNotEmpty()&&editable,"Redo",Modifier.width(30.dp)) { redoStroke() }
                         }
-                        RailButton("save","Save",false,editable,"Save drawing") {
-                            if(model.body.text.isBlank()) apply(document)
-                            model.save()
+                        RailButton("save",if(embedded) "Done" else "Save",false,editable,if(embedded) "Insert drawing into note" else "Save drawing") {
+                            if(latestReadBody().isBlank()) apply(document)
+                            onSave()
                         }
                     }
                 }
@@ -261,7 +280,7 @@ internal fun CanvasNoteEditor(model: NotesModel, fullscreen: Boolean, onFullscre
                         color=MaterialTheme.colorScheme.surfaceContainer) {
                         Row(Modifier.padding(3.dp),verticalAlignment=Alignment.CenterVertically) {
                             RailButton("tools","",false,true,"Show toolbar",Modifier.width(45.dp)) { collapsed=false }
-                            RailButton("save","",false,editable,"Save drawing",Modifier.width(45.dp)) { if(model.body.text.isBlank()) apply(document);model.save() }
+                            RailButton("save","",false,editable,if(embedded) "Insert drawing into note" else "Save drawing",Modifier.width(45.dp)) { if(latestReadBody().isBlank()) apply(document);onSave() }
                             if(fullscreen) RailButton("exit","",false,true,"Exit full screen",Modifier.width(45.dp)) { onFullscreenChange(false) }
                         }
                     }
@@ -274,7 +293,7 @@ internal fun CanvasNoteEditor(model: NotesModel, fullscreen: Boolean, onFullscre
         }
         if(!fullscreen) Row(Modifier.fillMaxWidth().padding(top=6.dp),verticalAlignment=Alignment.CenterVertically) {
             Text("Two fingers to pan, zoom and rotate",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            if(model.current!=null) TextButton(onClick=onDelete,enabled=!model.busy) { Text("Delete") }
+            if(onDelete!=null) TextButton(onClick=onDelete,enabled=!busy) { Text("Delete") }
         }
     }
     if(dialog=="ink") InkDialog(color, { color=it;dialog="" }, { dialog="" })
@@ -288,7 +307,7 @@ internal fun CanvasNoteEditor(model: NotesModel, fullscreen: Boolean, onFullscre
     }, { dialog="" })
 }
 
-private fun DrawScope.drawPaper(paper: CanvasPaper,bounds: FloatArray,zoom: Float) {
+internal fun DrawScope.drawPaper(paper: CanvasPaper,bounds: FloatArray,zoom: Float) {
     if(paper.pattern=="none"||paper.patternOpacity<=0f) return
     // Skip tiny cells as the user zooms out; pattern stays anchored to world coordinates.
     val spacing=paper.spacing*max(1f,ceil(12f/(paper.spacing*zoom)))
@@ -307,7 +326,7 @@ private fun DrawScope.drawPaper(paper: CanvasPaper,bounds: FloatArray,zoom: Floa
     }
 }
 
-private fun DrawScope.drawInk(stroke: DrawingStroke) {
+internal fun DrawScope.drawInk(stroke: DrawingStroke) {
     val p=stroke.points;if(p.isEmpty()) return
     val base=Color(stroke.color);val ink=base.copy(alpha=base.alpha*stroke.opacity)
     val a=p.first();val b=p.last()

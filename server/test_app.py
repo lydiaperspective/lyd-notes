@@ -177,6 +177,25 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(self.req(path, "PUT", {"title": note["title"], "body": damaged, "version": 1}, token=token)[0], 400)
         self.assertEqual(self.req(path, token=token)[1]["body"], body)
 
+    def test_embedded_drawings_merge_with_prose_but_not_same_drawing(self):
+        token = self.auth("setup", "admin")[1]["token"]
+        fence = "```lyd-drawing 5fb4e59a-31a5-427e-a6ae-68adea8ccdab\n"
+        drawing = '{"strokes":[{"tool":"pen","color":-1,"points":[[1,2],[3,4]]}]}'
+        body = "Before\n" + fence + drawing + "\n```\nAfter"
+        status, note, _ = self.req("/api/notes", "POST", {"title":"Mixed", "body":body}, token=token)
+        self.assertEqual(status, 201)
+        path = "/api/notes/" + note["id"]
+        first = body.replace("[1,2]", "[8,2]")
+        second = body.replace("[3,4]", "[3,9]")
+        self.assertEqual(self.req(path, "PUT", {"title":"Mixed","body":first,"version":1}, token=token)[0], 200)
+        stale = {"title":"Mixed","body":second,"version":1,"base_title":"Mixed","base_body":body}
+        self.assertEqual(self.req(path, "PUT", stale, token=token)[0], 409)
+        prose = {**stale, "body":body.replace("After", "New paragraph")}
+        status, saved, _ = self.req(path, "PUT", prose, token=token)
+        self.assertEqual(status, 200)
+        self.assertEqual(saved["body"], first.replace("After", "New paragraph"))
+        self.assertEqual(saved["kind"], "text")
+
     def test_lock_isolation_unlock_and_backup(self):
         first = self.auth("setup","admin")[1]["token"]
         second = self.auth("login","admin")[1]["token"]

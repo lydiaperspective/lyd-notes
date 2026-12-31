@@ -146,12 +146,45 @@ def metadata(data, previous=None):
     return int(archived), int(pinned), json.dumps(tags, ensure_ascii=False), kind
 
 
+def drawing_values(text):
+    """Identify complete app-owned drawing fences, not examples inside other code."""
+    if "lyd-drawing " not in text:
+        return {}
+    result = {}
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        opening = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", lines[i].rstrip("\r"))
+        if not opening or (opening[1][0] == "`" and "`" in opening[2]):
+            i += 1
+            continue
+        marker, info = opening[1], opening[2].strip()
+        close = re.compile(r" {0,3}" + re.escape(marker[0]) + r"{" + str(len(marker)) + r",}[ \t]*")
+        end = i + 1
+        while end < len(lines) and not close.fullmatch(lines[end].rstrip("\r")):
+            end += 1
+        if end == len(lines):
+            break
+        drawing = re.fullmatch(r"lyd-drawing ([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})", info)
+        if drawing:
+            result.setdefault(drawing[1], []).append("\n".join(lines[i + 1:end]).removesuffix("\r"))
+        i = end + 1
+    return result
+
+
+def drawing_merge_conflict(base, remote, local):
+    b, r, l = (drawing_values(v) for v in (base, remote, local))
+    return any(r.get(id_) != value and l.get(id_) != value and r.get(id_) != l.get(id_) for id_, value in b.items())
+
+
 def merge_text(base, remote, local):
     """Merge two non-overlapping contiguous edits; reject overlapping changes."""
     if remote == base or local == remote:
         return local
     if local == base:
         return remote
+    if drawing_merge_conflict(base, remote, local):
+        raise ApiError(409, "The same drawing was edited on another device. Keep your local draft or reload the server note.")
     def change(value):
         start = 0
         while start < min(len(base), len(value)) and base[start] == value[start]:
