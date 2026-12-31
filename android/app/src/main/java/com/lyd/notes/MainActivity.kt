@@ -132,6 +132,18 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
     var logout by remember { mutableStateOf(false) }
     var switchStorage by remember { mutableStateOf(false) }
     var focusMode by rememberSaveable { mutableStateOf(false) }
+    var canvasFullscreen by rememberSaveable(model.editorGeneration) { mutableStateOf(false) }
+    val fullCanvas = canvasFullscreen && model.screen == Screen.EDIT && model.kind == "canvas"
+    val activity = LocalContext.current as? android.app.Activity
+    DisposableEffect(activity, fullCanvas) {
+        val window = activity?.window
+        val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it,it.decorView) }
+        if(fullCanvas) {
+            controller?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { if(fullCanvas) controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
+    }
     fun navigate(action: () -> Unit) {
         if (model.busy || model.syncing) return
         if (model.screen == Screen.EDIT && model.dirty) {
@@ -139,7 +151,7 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
         } else action()
     }
     fun goBack() = navigate(model::closeEditor)
-    BackHandler(enabled = model.screen == Screen.EDIT) { goBack() }
+    BackHandler(enabled = model.screen == Screen.EDIT) { if (fullCanvas) canvasFullscreen = false else goBack() }
     BackHandler(enabled = model.screen == Screen.AUTH) { model.changeServer() }
     BackHandler(enabled = model.screen == Screen.SETTINGS) { model.closeSettings() }
 
@@ -147,10 +159,10 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
         val windowWidth = maxWidth
         val wide = windowWidth >= 700.dp
         val workspace = model.screen == Screen.NOTES || model.screen == Screen.EDIT
-        val split = wide && workspace && !(focusMode && model.screen == Screen.EDIT)
+        val split = wide && workspace && !(focusMode && model.screen == Screen.EDIT) && !fullCanvas
         Scaffold(containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                TopAppBar(
+                if (!fullCanvas) TopAppBar(
                     title = {
                         Text(when (model.screen) { Screen.EDIT -> if (split) "LYD Notes" else "Note"; Screen.SETTINGS -> "Settings"; else -> "LYD Notes" },
                             fontWeight = FontWeight.SemiBold)
@@ -161,7 +173,7 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
                         else if (model.screen == Screen.AUTH) TextButton(onClick = model::changeServer, enabled = !model.busy) { Text("Back") }
                     },
                     actions = {
-                        if (wide && model.screen == Screen.EDIT) TextButton(onClick = { focusMode = !focusMode }) {
+                        if (wide && model.screen == Screen.EDIT && model.kind != "canvas") TextButton(onClick = { focusMode = !focusMode }) {
                             Text(if (focusMode) "Show notes" else "Focus")
                         }
                         if (workspace) TextButton(onClick = { navigate { if(model.screen == Screen.EDIT) model.closeEditor(); model.settings() } },
@@ -196,7 +208,7 @@ fun NotesApp(model: NotesModel, onPin: (Note) -> Unit) {
                         if (split) VerticalDivider()
                         if (model.screen == Screen.EDIT) Box(Modifier.weight(1f).fillMaxHeight()) {
                             key(model.editorGeneration) {
-                                if (model.kind == "canvas") CanvasNoteEditor(model, onDelete = { deleting = true })
+                                if (model.kind == "canvas") CanvasNoteEditor(model, fullscreen = fullCanvas, onFullscreenChange = { canvasFullscreen = it }, onDelete = { deleting = true })
                                 else Editor(model, onDelete = { deleting = true }, onPin = onPin)
                             }
                         } else if (split) Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {

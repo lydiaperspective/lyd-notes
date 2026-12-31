@@ -30,12 +30,12 @@ function wordCount(){const body=$("body").value;$("word-count").textContent=ordi
 function markDirty(){if(!selected)return;dirty=changed(selected);$("save-state").textContent=dirty?"Unsaved changes":selected.id?"Synced":"New draft";wordCount();}
 function setBusy(value){
  busy=value;for(const id of ["new-note","new-canvas","refresh","save","delete","logout","title","body","preview-toggle","tags","pinned","archived","note-link","photo-upload","lock-note","export-backup","restore-backup","heading","canvas-tool","canvas-color","finger-draw","undo-stroke","reset-canvas"])$(id).disabled=value;
- $("save").disabled=value||conflict;document.querySelectorAll("[data-format]").forEach(b=>b.disabled=value);rich.setEnabled(!value);canvas.enabled=!value;
+ $("save").disabled=value||conflict;document.querySelectorAll("[data-format]").forEach(b=>b.disabled=value);rich.setEnabled(!value);canvas.enabled=!value;canvas.updateControls();$("canvas-save").disabled=value||conflict;
 }
 function setBody(value,force=false){const input=$("body");if(input.value!==value){if(rawMode&&document.activeElement===input)updateInput(input,value);else input.value=value;}if(selected?.kind==="canvas"){if(force)canvas.set(value);}else if(!rawMode)rich.set(value,force);wordCount();}
 function select(note){
  if(selected?.locked&&selected.id!==note?.id)api("/notes/"+selected.id+"/relock","POST",{}).catch(()=>{});
- selected=note;dirty=false;conflict=false;rawMode=false;rich.clear();canvas.clear();show("empty",!note);show("document",!!note);$("workspace").classList.toggle("has-note",!!note);show("save-copy",false);show("reload-conflict",false);show("body",false);show("toolbar",!!note&&note.kind!=="canvas");show("rich-document",!!note&&note.kind!=="canvas");show("canvas-editor",note?.kind==="canvas");$("preview-toggle").textContent="Markdown";$("heading").value="";
+ selected=note;dirty=false;conflict=false;rawMode=false;rich.clear();canvas.focus(false);canvas.clear();show("empty",!note);show("document",!!note);$("workspace").classList.toggle("has-note",!!note);show("save-copy",false);show("reload-conflict",false);show("body",false);show("toolbar",!!note&&note.kind!=="canvas");show("rich-document",!!note&&note.kind!=="canvas");show("canvas-editor",note?.kind==="canvas");$("preview-toggle").textContent="Markdown";$("heading").value="";
  if(note){$("title").value=note.title;$("tags").value=(note.tags||[]).join(", ");$("pinned").checked=!!note.pinned;$("archived").checked=!!note.archived;setBody(note.body,true);$("save-state").textContent=note.id?"Synced":"New draft";show("delete",!!note.id);show("lock-note",!!note.id);$("lock-note").textContent=note.locked?"Remove password lock":"Lock note";}
  else{$("title").value="";$("body").value="";$("tags").value="";}
  setBusy(busy);msg("");renderList(true);
@@ -103,7 +103,7 @@ $("title").oninput=$("tags").oninput=markDirty;$("pinned").onchange=$("archived"
 function editSpan(base,value){let start=0,suffix=0;while(start<Math.min(base.length,value.length)&&base[start]===value[start])start++;while(suffix<Math.min(base.length,value.length)-start&&base[base.length-suffix-1]===value[value.length-suffix-1])suffix++;return{start,end:base.length-suffix,inserted:value.slice(start,value.length-suffix)};}
 function mergeDraft(base,remote,local){if(remote===base||local===remote)return local;if(local===base)return remote;const a=editSpan(base,remote),b=editSpan(base,local);if(a.start===a.end&&a.start===b.start&&b.start===b.end)return base.slice(0,a.start)+a.inserted+b.inserted+base.slice(a.start);let first,second;if(a.start<b.start&&a.end<=b.start){first=a;second=b;}else if(b.start<a.start&&b.end<=a.start){first=b;second=a;}else return null;return base.slice(0,first.start)+first.inserted+base.slice(first.end,second.start)+second.inserted+base.slice(second.end);}
 function updateInput(input,value){if(input.value===value)return;const edit=editSpan(input.value,value),start=input.selectionStart,end=input.selectionEnd;const map=i=>i<edit.start?i:i>=edit.end?i+edit.inserted.length-(edit.end-edit.start):edit.start+edit.inserted.length;input.value=value;if(start!==null&&end!==null)input.setSelectionRange(Math.max(0,map(start)),Math.max(0,map(end)));}
-function stopLive(message){conflict=true;$("save-state").textContent=message;show("save-copy",true);show("reload-conflict",true);$("save").disabled=true;}
+function stopLive(message){conflict=true;$("save-state").textContent=message;show("save-copy",true);show("reload-conflict",true);$("save").disabled=true;$("canvas-save").disabled=true;}
 function savedMetadata(n){$("tags").value=(n.tags||[]).join(", ");$("pinned").checked=!!n.pinned;$("archived").checked=!!n.archived;}
 async function save(explicit=false){
  if(!selected||conflict||sessionExpired)return false;
@@ -132,7 +132,7 @@ async function save(explicit=false){
  };
  syncTask=job();try{return await syncTask;}finally{syncTask=null;if(explicit)setBusy(false);}
 }
-$("save").onclick=()=>save(true);
+$("save").onclick=()=>save(true);$("canvas-save").onclick=()=>{if(!conflict)save(true);};
 $("save-copy").onclick=async()=>{if(!selected||busy||syncTask||sessionExpired)return;setBusy(true);try{const data=snapshot();const n=await api("/notes","POST",{...data,title:(data.title+" (conflict copy)").slice(0,250)});updateNotes(n);select(n);}catch(e){msg(e.message);}finally{setBusy(false);}};
 $("reload-conflict").onclick=async()=>{if(busy||!confirm("Discard the unsynced local draft?"))return;setBusy(true);try{const latest=selected?.id?await api("/notes/"+selected.id):null;select(latest);await refreshList(true);}catch(e){if([404,423].includes(e.status))select(null);msg(e.message);}finally{setBusy(false);}};
 $("lock-note").onclick=async()=>{if(!selected?.id||busy)return;if(syncTask)await syncTask;if(dirty&&!await save(true))return;const before=selected;setBusy(true);try{const password=await askPassword(before.locked?"Remove note lock":"Lock note");if(password===null)return;const n=await api("/notes/"+before.id+"/lock","POST",{password,version:before.version,locked:!before.locked});updateNotes(n);select(null);}catch(e){msg(e.message);}finally{setBusy(false);}};
