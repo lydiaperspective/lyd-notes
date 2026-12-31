@@ -355,30 +355,30 @@ private fun ToolGlyph(name:String,tint:Color) {
     Canvas(Modifier.size(23.dp)) {
         val u=size.width/24f;fun p(x:Float,y:Float)=Offset(x*u,y*u)
         fun l(x:Float,y:Float,a:Float,b:Float,w:Float=1.8f)=drawLine(tint,p(x,y),p(a,b),w*u,cap=StrokeCap.Round)
-        fun poly(vararg points:Offset) { val path=Path().apply { moveTo(points.first().x,points.first().y);points.drop(1).forEach { lineTo(it.x,it.y) } };drawPath(path,tint,style=Stroke(1.8f*u,cap=StrokeCap.Round,join=StrokeJoin.Round)) }
+        fun poly(points: List<Offset>) { val path=Path().apply { moveTo(points.first().x,points.first().y);points.drop(1).forEach { lineTo(it.x,it.y) } };drawPath(path,tint,style=Stroke(1.8f*u,cap=StrokeCap.Round,join=StrokeJoin.Round)) }
         fun rect(x:Float,y:Float,w:Float,h:Float) { drawRect(tint,p(x,y),Size(w*u,h*u),style=Stroke(1.8f*u)) }
         when(name) {
-            "pen" -> {poly(p(5f,19f),p(7f,13f),p(17f,3f),p(21f,7f),p(11f,17f),p(5f,19f));l(15f,5f,19f,9f)}
-            "marker" -> {poly(p(4f,18f),p(7f,11f),p(16f,2f),p(22f,8f),p(13f,17f),p(4f,18f));l(3f,22f,15f,22f,3f)}
+            "pen" -> {poly(listOf(p(5f,19f),p(7f,13f),p(17f,3f),p(21f,7f),p(11f,17f),p(5f,19f)));l(15f,5f,19f,9f)}
+            "marker" -> {poly(listOf(p(4f,18f),p(7f,11f),p(16f,2f),p(22f,8f),p(13f,17f),p(4f,18f)));l(3f,22f,15f,22f,3f)}
             "line" -> l(4f,20f,20f,4f)
             "rectangle" -> rect(4f,5f,16f,14f)
             "ellipse" -> drawOval(tint,p(3f,5f),Size(18*u,14*u),style=Stroke(1.8f*u))
-            "eraser" -> {poly(p(3f,14f),p(12f,4f),p(21f,12f),p(14f,20f),p(9f,20f),p(3f,14f));l(8f,10f,17f,18f);l(14f,20f,22f,20f)}
-            "pan" -> {l(12f,2f,12f,22f);l(2f,12f,22f,12f);poly(p(8f,6f),p(12f,2f),p(16f,6f));poly(p(8f,18f),p(12f,22f),p(16f,18f));poly(p(6f,8f),p(2f,12f),p(6f,16f));poly(p(18f,8f),p(22f,12f),p(18f,16f))}
+            "eraser" -> {poly(listOf(p(3f,14f),p(12f,4f),p(21f,12f),p(14f,20f),p(9f,20f),p(3f,14f)));l(8f,10f,17f,18f);l(14f,20f,22f,20f)}
+            "pan" -> {l(12f,2f,12f,22f);l(2f,12f,22f,12f);poly(listOf(p(8f,6f),p(12f,2f),p(16f,6f)));poly(listOf(p(8f,18f),p(12f,22f),p(16f,18f)));poly(listOf(p(6f,8f),p(2f,12f),p(6f,16f)));poly(listOf(p(18f,8f),p(22f,12f),p(18f,16f)))}
             "settings" -> {for(y in listOf(5f,12f,19f))l(3f,y,21f,y);for((x,y) in listOf(8f to 5f,16f to 12f,10f to 19f))drawCircle(tint,2.8f*u,p(x,y))}
             "grid" -> {rect(3f,3f,18f,18f);for(n in listOf(9f,15f)){l(n,3f,n,21f);l(3f,n,21f,n)}}
-            "hand" -> {poly(p(8f,13f),p(8f,4f),p(11f,4f),p(11f,11f),p(13f,7f),p(16f,8f),p(19f,11f),p(19f,17f),p(15f,21f),p(10f,21f),p(4f,13f),p(6f,11f),p(8f,13f))}
+            "hand" -> {poly(listOf(p(8f,13f),p(8f,4f),p(11f,4f),p(11f,11f),p(13f,7f),p(16f,8f),p(19f,11f),p(19f,17f),p(15f,21f),p(10f,21f),p(4f,13f),p(6f,11f),p(8f,13f)))}
             "fit","expand","exit" -> {
                 val outward=name!="exit"
                 val a=if(outward) 3f else 9f;val b=24f-a;val c=if(outward) 9f else 3f;val d=24f-c
-                poly(p(a,c),p(a,a),p(c,a));poly(p(b,c),p(b,a),p(d,a));poly(p(a,d),p(a,b),p(c,b));poly(p(b,d),p(b,b),p(d,b))
+                poly(listOf(p(a,c),p(a,a),p(c,a)));poly(listOf(p(b,c),p(b,a),p(d,a)));poly(listOf(p(a,d),p(a,b),p(c,b)));poly(listOf(p(b,d),p(b,b),p(d,b)))
                 if(name=="fit")rect(9f,9f,6f,6f)
             }
-            "reset" -> {drawArc(tint,45f,290f,false,p(4f,4f),Size(16*u,16*u),style=Stroke(1.8f*u,cap=StrokeCap.Round));poly(p(4f,4f),p(4f,10f),p(10f,10f))}
-            "flip" -> {l(3f,8f,21f,8f);poly(p(17f,4f),p(21f,8f),p(17f,12f));l(21f,16f,3f,16f);poly(p(7f,12f),p(3f,16f),p(7f,20f))}
-            "undo","redo" -> {if(name=="undo"){poly(p(10f,5f),p(4f,11f),p(10f,17f));poly(p(4f,11f),p(16f,11f),p(20f,15f),p(20f,20f))}else{poly(p(14f,5f),p(20f,11f),p(14f,17f));poly(p(20f,11f),p(8f,11f),p(4f,15f),p(4f,20f))}}
-            "save" -> {poly(p(4f,3f),p(17f,3f),p(21f,7f),p(21f,21f),p(3f,21f),p(3f,3f),p(4f,3f));rect(8f,3f,8f,6f);rect(7f,13f,10f,8f)}
-            "collapse" -> {rect(3f,4f,18f,16f);l(8f,4f,8f,20f);poly(p(16f,8f),p(12f,12f),p(16f,16f))}
+            "reset" -> {drawArc(tint,45f,290f,false,p(4f,4f),Size(16*u,16*u),style=Stroke(1.8f*u,cap=StrokeCap.Round));poly(listOf(p(4f,4f),p(4f,10f),p(10f,10f)))}
+            "flip" -> {l(3f,8f,21f,8f);poly(listOf(p(17f,4f),p(21f,8f),p(17f,12f)));l(21f,16f,3f,16f);poly(listOf(p(7f,12f),p(3f,16f),p(7f,20f)))}
+            "undo","redo" -> {if(name=="undo"){poly(listOf(p(10f,5f),p(4f,11f),p(10f,17f)));poly(listOf(p(4f,11f),p(16f,11f),p(20f,15f),p(20f,20f)))}else{poly(listOf(p(14f,5f),p(20f,11f),p(14f,17f)));poly(listOf(p(20f,11f),p(8f,11f),p(4f,15f),p(4f,20f)))}}
+            "save" -> {poly(listOf(p(4f,3f),p(17f,3f),p(21f,7f),p(21f,21f),p(3f,21f),p(3f,3f),p(4f,3f)));rect(8f,3f,8f,6f);rect(7f,13f,10f,8f)}
+            "collapse" -> {rect(3f,4f,18f,16f);l(8f,4f,8f,20f);poly(listOf(p(16f,8f),p(12f,12f),p(16f,16f)))}
             else -> {rect(3f,4f,18f,16f);l(8f,4f,8f,20f);l(12f,8f,18f,8f);l(12f,12f,18f,12f);l(12f,16f,18f,16f)}
         }
     }
