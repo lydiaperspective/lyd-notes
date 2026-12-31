@@ -176,10 +176,6 @@ internal fun CanvasStudio(body: String, readBody: () -> String, onBodyChange: (S
                             RailButton("undo","",false,undo.isNotEmpty()&&editable,"Undo",Modifier.width(30.dp)) { undoStroke() }
                             RailButton("redo","",false,redo.isNotEmpty()&&editable,"Redo",Modifier.width(30.dp)) { redoStroke() }
                         }
-                        RailButton("save",if(embedded) "Done" else "Save",false,editable,if(embedded) "Insert drawing into note" else "Save drawing") {
-                            if(latestReadBody().isBlank()) apply(document)
-                            onSave()
-                        }
                     }
                 }
             }
@@ -280,16 +276,31 @@ internal fun CanvasStudio(body: String, readBody: () -> String, onBodyChange: (S
                         color=MaterialTheme.colorScheme.surfaceContainer) {
                         Row(Modifier.padding(3.dp),verticalAlignment=Alignment.CenterVertically) {
                             RailButton("tools","",false,true,"Show toolbar",Modifier.width(45.dp)) { collapsed=false }
-                            RailButton("save","",false,editable,if(embedded) "Insert drawing into note" else "Save drawing",Modifier.width(45.dp)) { if(latestReadBody().isBlank()) apply(document);onSave() }
                             if(fullscreen) RailButton("exit","",false,true,"Exit full screen",Modifier.width(45.dp)) { onFullscreenChange(false) }
                         }
                     }
                 }
-                Surface(Modifier.align(Alignment.BottomEnd).padding(8.dp),shape=RoundedCornerShape(10.dp),color=MaterialTheme.colorScheme.surfaceContainer.copy(alpha=.92f)) {
-                    Text("${(zoom*100).roundToInt()}% · $status",Modifier.padding(horizontal=10.dp,vertical=5.dp),style=MaterialTheme.typography.labelSmall)
-                }
             }
             if(!collapsed&&rightRail) Rail()
+        }
+        // Keep the primary action outside the scrollable/collapsible tool rail.
+        Surface(Modifier.fillMaxWidth(),color=MaterialTheme.colorScheme.surfaceContainer) {
+            Column {
+                HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
+                Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(status,style=MaterialTheme.typography.labelMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Text("${(zoom*100).roundToInt()}% zoom",style=MaterialTheme.typography.labelSmall,
+                            color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Button(onClick={
+                        if(latestReadBody().isNotBlank() || apply(document)) onSave()
+                    },enabled=editable) {
+                        Text(if(busy) "Saving…" else if(embedded) "Save & close" else "Save drawing")
+                    }
+                }
+            }
         }
         if(!fullscreen) Row(Modifier.fillMaxWidth().padding(top=6.dp),verticalAlignment=Alignment.CenterVertically) {
             Text("Two fingers to pan, zoom and rotate",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)

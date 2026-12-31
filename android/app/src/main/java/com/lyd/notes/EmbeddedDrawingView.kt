@@ -111,7 +111,7 @@ internal fun InlineDrawingDialog(model: NotesModel) {
                 }
                 Box(Modifier.weight(1f)) {
                     CanvasStudio(session.draft,{model.drawingSession?.draft.orEmpty()},model::updateDrawing,model.busy,
-                        "Handwriting · tap Done to apply",true,{close()},
+                        "Handwriting",true,{close()},
                         { if(!model.finishDrawing()) blocked=true },embedded=true)
                 }
             }
