@@ -778,9 +778,6 @@ private fun Editor(model: NotesModel, onDelete: () -> Unit, onPin: (Note) -> Uni
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     FilledTonalButton(onClick = { blockPicker = true }, enabled = canFormat,
                         contentPadding = PaddingValues(horizontal = 12.dp)) { Text("+ Insert") }
-                    FilledTonalButton(onClick = { sourceMode=false;startDrawing() },
-                        enabled = !model.busy && !model.syncConflict,
-                        contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Pen") }
                     TextButton(onClick = { format("**", "**") }, enabled = canFormat) { Text("B", fontWeight = FontWeight.Bold) }
                     TextButton(onClick = { format("_", "_") }, enabled = canFormat) { Text("I", fontStyle = androidx.compose.ui.text.font.FontStyle.Italic) }
                     TextButton(onClick = { format("~~", "~~") }, enabled = canFormat) {
